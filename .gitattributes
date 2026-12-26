@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+# Protocol tests compare exact wire and file bytes on every checkout.
+crates/openrustygb-protocol/fixtures/*.json text eol=lf
+crates/openrustygb-protocol/fixtures/*.bin binary

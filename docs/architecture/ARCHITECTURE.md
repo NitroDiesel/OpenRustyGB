@@ -2,7 +2,7 @@
 
 Status: accepted foundation for the Rust rewrite
 
-Parity target: OpenRGB commit `8121ee29f46d58f90a56348eb5bf7a64f52f923b`.
+Parity target: OpenRGB commit `68d357ca6d6ba8c088170236ca9dfc53f3c5a045`.
 
 ## Product boundary
 
@@ -105,22 +105,36 @@ VID 03F0, PID 0B97, HID interface 2, usage page FF90, usage FF00
 Discovery records a dormant, one-LED `Mouse` controller and performs zero
 writes. The first explicit user direct-color command re-enumerates and
 revalidates the exact vendor interface before opening it. The adapter can only
-construct one indivisible two-report transaction:
+construct one indivisible two-report frame:
 
 ```text
-44 01 01 00 ...                         65-byte output report
-44 02 00 00 RR GG BB 00 ...             65-byte output report
+44 01 01 00 ...                         64-byte output report
+44 02 00 00 RR GG BB 00 ...             64-byte output report
 ```
 
-The submitted API buffer is always exactly 65 bytes. A backend may report 64
-accepted payload bytes after consuming the report-ID byte; anything shorter
-fails the transaction. There is no feature-report,
-DPI, firmware, reset, save, profile memory, polling, lift-off, keepalive,
-automatic profile restore, arbitrary report, or recovery replay path. The
-writer is cancelled and joined before its HID handle is dropped. Lighting code
-never opens interface 0 or interface 1.
+The 64 bytes include report ID `44`. Any other completion length fails the
+frame. The guarded CLI can send a single frame or a three-second preview.
+The desktop offers only the preview after a successful, unique match. It
+requires a deliberate button press and checks the last listed identity again.
+Changing the selected color, refreshing and starting the app send no reports.
+
+Previews schedule at most 75 frames, at least 40 ms apart. Each completes
+before the next starts. The first error stops the preview. No catch-up burst,
+background keepalive, restore or replay is permitted. The worker is joined on
+exit. There is no feature report, DPI, firmware, reset, save, profile memory,
+polling, lift-off or arbitrary report path. Lighting code never opens interface
+0 or interface 1.
+
+See the [offline effect contract](effect-plugins.md) for the current WebAssembly interface and its execution limits.
 
 ## SDK and persistence boundaries
+
+The current runtime implements a subset of the design below. The optional
+server answers read-only discovery from a fixed startup snapshot on IPv4
+loopback. It grants no local-client authority. The desktop and CLI share
+create-only v6 base-color profiles. Saving stages a synced temporary file
+in the profile directory and refuses to replace an existing file. Loading
+only selects a color. See the [current limits](../PROJECT_CONTEXT.md).
 
 The SDK codec privately owns explicit little-endian framing, the 16-byte ORGB
 header, packet/version layouts, an 8 MiB pre-allocation limit, v0 negotiation,
@@ -179,7 +193,7 @@ rather than trusting stale device paths.
 
 The port ledger is the source of truth. Release is forbidden until it proves:
 
-- all 197 pinned controller-family directories and 224 detector source files
+- all 205 pinned controller-family directories and 249 detector source files
   units have implemented Rust owners and required evidence;
 - controller semantics, SDK v0-v6, settings/profiles, plugin capabilities,
   GUI/tray/CLI/server/client/service modes, and platform lifecycle are covered;

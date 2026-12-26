@@ -1,0 +1,15 @@
+[package]
+name = "openrustygb-driver-realtek-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+openrustygb-domain = { path = "../../openrustygb-domain" }
+openrustygb-driver-api = { path = "../../openrustygb-driver-api" }
+openrustygb-driver-realtek-argb = { path = "../realtek-argb" }
+
+[lints]
+workspace = true

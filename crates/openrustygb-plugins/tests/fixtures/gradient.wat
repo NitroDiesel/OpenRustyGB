@@ -1,0 +1,26 @@
+;; Valid effect. LED i is the base color plus (i, time_ms, frame_number).
+;; The frame counter shows that one instance keeps its state between frames.
+(module
+  (memory (export "memory") 1 2)
+  (global $leds (mut i32) (i32.const 0))
+  (global $frame (mut i32) (i32.const 0))
+  (func (export "orp_abi_version") (result i32) (i32.const 1))
+  (func (export "orp_init") (param $leds i32) (result i32)
+    (global.set $leds (local.get $leds))
+    (i32.const 16))
+  (func (export "orp_render") (param $time i64) (param $color i32) (result i32)
+    (local $led i32)
+    (local $at i32)
+    (local.set $at (i32.const 16))
+    (loop $next
+      (i32.store8 (local.get $at)
+        (i32.add (i32.shr_u (local.get $color) (i32.const 16)) (local.get $led)))
+      (i32.store8 offset=1 (local.get $at)
+        (i32.add (i32.shr_u (local.get $color) (i32.const 8)) (i32.wrap_i64 (local.get $time))))
+      (i32.store8 offset=2 (local.get $at)
+        (i32.add (local.get $color) (global.get $frame)))
+      (local.set $at (i32.add (local.get $at) (i32.const 3)))
+      (local.set $led (i32.add (local.get $led) (i32.const 1)))
+      (br_if $next (i32.lt_u (local.get $led) (global.get $leds))))
+    (global.set $frame (i32.add (global.get $frame) (i32.const 1)))
+    (i32.const 0)))

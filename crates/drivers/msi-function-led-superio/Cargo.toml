@@ -1,0 +1,13 @@
+[package]
+name = "openrustygb-driver-msi-function-led-superio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+openrustygb-domain = { path = "../../openrustygb-domain" }
+
+[lints]
+workspace = true

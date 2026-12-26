@@ -1,6 +1,7 @@
 name: Rust foundation
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -13,10 +14,14 @@ jobs:
   verify:
     name: Verify on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest, macos-15-intel]
 
     steps:
       - name: Check out repository
@@ -29,13 +34,58 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --locked
 
       - name: Audit pinned driver inventory
-        run: cargo xtask inventory
+        run: cargo xtask inventory --require-parity
 
-      - name: Report native migration debt
-        run: cargo xtask source-audit
+      - name: Require a Rust-only source tree
+        run: cargo xtask source-audit --require-rust-only
+
+      - name: Build and verify the native development package
+        run: cargo xtask portable
+
+      - name: Check the extracted Windows CLI and profile storage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem target/portable/*/*.zip
+          if (@($zip).Count -ne 1) { throw 'Expected one Windows archive' }
+          $dest = Join-Path $env:RUNNER_TEMP 'OpenRustyGB test'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+          $folder = Join-Path $dest $zip.BaseName
+          $exe = Join-Path $folder 'openrustygb.exe'
+          if (!(Test-Path -LiteralPath (Join-Path $folder 'OpenRustyGB-GUI.cmd'))) { throw 'Missing launcher' }
+          $env:OPENRUSTYGB_CONFIG_DIR = Join-Path $dest 'config'
+          & $exe save-color-profile Desk 123ABC
+          if ($LASTEXITCODE -ne 0) { throw 'Profile save failed' }
+          if ((& $exe show-color-profile Desk) -ne '#123ABC') { throw 'Profile read failed' }
+
+      - name: Check extracted Unix packages and render the offline editor
+        if: runner.os != 'Windows'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=(target/portable/*/*.zip)
+          [[ ${#archives[@]} == 1 ]]
+          dest="$RUNNER_TEMP/OpenRustyGB test"
+          unzip -q "${archives[0]}" -d "$dest"
+          cd "$dest/$(basename "${archives[0]}" .zip)"
+          export OPENRUSTYGB_CONFIG_DIR="$dest/config"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            plutil -lint OpenRustyGB.app/Contents/Info.plist
+            exe=./OpenRustyGB.app/Contents/MacOS/openrustygb
+            "$exe" --gui --smoke-test
+          else
+            test -x ./openrustygb-gui.sh
+            sh -n ./openrustygb-gui.sh
+            exe=./openrustygb
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$exe" --gui --smoke-test
+          fi
+          test ! -e "$OPENRUSTYGB_CONFIG_DIR"
+          "$exe" save-color-profile Desk 123ABC
+          [[ "$("$exe" show-color-profile Desk)" == '#123ABC' ]]

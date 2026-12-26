@@ -1,0 +1,32 @@
+OPENRUSTYGB - EXPERIMENTAL DEVELOPMENT BUILD (LINUX X64)
+
+THIS IS NOT A RELEASE. It is for local testing only and may contain serious
+bugs. Most device drivers have never been tested on physical hardware. They
+may behave incorrectly, fail to work, or carry the usual risks of
+reverse-engineered hardware control. There is no warranty. See LICENSE.txt.
+
+Before you start
+  - Close other RGB software before testing lighting.
+  - Access to HID devices may need udev rules. This package does not include
+    or install any.
+  - Commands that take a --confirm-... flag write to a device.
+    --confirm-persistent-write can change settings the device keeps.
+
+How to run
+  - ./openrustygb-gui.sh opens the desktop window. Keep it next to openrustygb.
+  - ./openrustygb with no arguments runs the read-only device probe.
+  - ./openrustygb --help lists the commands.
+  - If the files are not executable, your archive tool dropped the permission.
+    Run: chmod +x openrustygb openrustygb-gui.sh
+
+The program uses the C library and desktop libraries of the computer it runs
+on. It may not start on a distribution older than the one it was built on.
+
+Do not redistribute this package. It has not had a dependency license or binary
+linkage audit, and it does not include third-party license texts or
+corresponding source. MANIFEST.json lists the Rust packages with their declared
+licenses, the shared libraries the program imports, and a SHA-256 for every
+other file.
+
+To remove it, delete the extracted folder. Any color profiles you save are
+stored outside that folder.

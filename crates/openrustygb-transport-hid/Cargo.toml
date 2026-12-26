@@ -16,7 +16,7 @@ hidapi = { version = "2.6.6", default-features = false, features = ["windows-nat
 hidapi = { version = "2.6.6", default-features = false, features = ["linux-native-basic-udev"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-hidapi = { version = "2.6.6", default-features = false }
+hidra = { path = "../../vendor/hidra", default-features = false }
 
 [lints]
 workspace = true

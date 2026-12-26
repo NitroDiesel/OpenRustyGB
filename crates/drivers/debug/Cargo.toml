@@ -1,0 +1,15 @@
+[package]
+name = "openrustygb-driver-debug"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+openrustygb-domain = { path = "../../openrustygb-domain" }
+openrustygb-driver-api = { path = "../../openrustygb-driver-api" }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,20 +1,32 @@
 #![forbid(unsafe_code)]
 
-use std::ffi::CString;
 use std::fmt;
-use std::sync::Arc;
 
-use hidapi::{HidApi, HidDevice};
 use openrustygb_driver_api::{
     ExactHidMatch, FeatureReader, FeatureWriter, HidDeviceMatch, HidEndpointInfo, InputReader,
-    OutputReport, OutputWriter, PendingInputReader,
+    OutputReport, OutputWriter, PendingInputReader, TimedInputReader,
 };
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod timeout;
+#[cfg(target_os = "macos")]
+use macos as backend;
+#[cfg(not(target_os = "macos"))]
+mod native;
+#[cfg(not(target_os = "macos"))]
+use native as backend;
+
+/// Native `HID_API_MAX_REPORT_DESCRIPTOR_SIZE`.
+pub const REPORT_DESCRIPTOR_MAX_LEN: usize = 4096;
 
 #[derive(Debug)]
 pub enum HidTransportError {
-    Hid(hidapi::HidError),
+    Hid(backend::BackendError),
     InvalidPath,
     EndpointChanged,
+    InputReportUnsupported,
 }
 
 impl fmt::Display for HidTransportError {
@@ -22,6 +34,9 @@ impl fmt::Display for HidTransportError {
         match self {
             Self::Hid(error) => write!(f, "HID operation failed: {error}"),
             Self::InvalidPath => f.write_str("HID path contains an interior NUL byte"),
+            Self::InputReportUnsupported => f.write_str(
+                "HID input control transfers are unavailable on the Windows native backend",
+            ),
             Self::EndpointChanged => {
                 f.write_str("HID endpoint no longer matches the exact approved interface")
             }
@@ -31,8 +46,8 @@ impl fmt::Display for HidTransportError {
 
 impl std::error::Error for HidTransportError {}
 
-impl From<hidapi::HidError> for HidTransportError {
-    fn from(value: hidapi::HidError) -> Self {
+impl From<backend::BackendError> for HidTransportError {
+    fn from(value: backend::BackendError) -> Self {
         Self::Hid(value)
     }
 }
@@ -41,38 +56,52 @@ impl From<hidapi::HidError> for HidTransportError {
 pub struct HidInventory;
 
 impl HidInventory {
-    /// Enumerates HID metadata only. This function opens no device and writes no report.
+    /// Enumerates HID metadata only. The OS backend may use metadata handles.
+    /// No report session is opened and no reports are written.
     ///
     /// # Errors
     ///
     /// Returns [`HidTransportError`] if the platform HID inventory cannot be created.
     pub fn enumerate() -> Result<Vec<HidEndpointInfo>, HidTransportError> {
-        let api = HidApi::new()?;
-        Ok(api.device_list().map(to_endpoint_info).collect())
+        Ok(distinct(backend::enumerate()?))
     }
 }
 
-fn to_endpoint_info(info: &hidapi::DeviceInfo) -> HidEndpointInfo {
-    HidEndpointInfo::new(
-        Arc::from(info.path().to_bytes()),
-        info.vendor_id(),
-        info.product_id(),
-        info.interface_number(),
-        info.usage_page(),
-        info.usage(),
-        info.manufacturer_string().map(Arc::from),
-        info.product_string().map(Arc::from),
-        info.serial_number().map(Arc::from),
-    )
-    .with_release_number(info.release_number())
+/// Drops entries that repeat an earlier one in every field, including the path.
+///
+/// `hidapi` on Linux lists a node once per collection, nested ones included, so
+/// one endpoint can appear twice and look ambiguous to an exact matcher. Two
+/// devices always differ in path, so real ambiguity is preserved.
+fn distinct(endpoints: Vec<HidEndpointInfo>) -> Vec<HidEndpointInfo> {
+    let mut kept: Vec<HidEndpointInfo> = Vec::with_capacity(endpoints.len());
+    for endpoint in endpoints {
+        if !kept.contains(&endpoint) {
+            kept.push(endpoint);
+        }
+    }
+    kept
 }
 
 #[derive(Debug)]
 pub struct HidOutput<const N: usize> {
-    device: HidDevice,
+    device: backend::Device,
 }
 
 impl<const N: usize> HidOutput<N> {
+    /// Check before opening any transaction that requires HID `GET_REPORT` (Input).
+    ///
+    /// # Errors
+    ///
+    /// The native Windows backend has no input control transfer API. Interrupt
+    /// reads and feature reports are different operations and cannot replace it.
+    pub const fn require_input_report_support() -> Result<(), HidTransportError> {
+        if cfg!(windows) {
+            Err(HidTransportError::InputReportUnsupported)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Re-enumerates and revalidates every approved field immediately before opening.
     ///
     /// # Errors
@@ -86,7 +115,8 @@ impl<const N: usize> HidOutput<N> {
         Self::open_matching(previously_seen, approved.into())
     }
 
-    /// Re-enumerates and revalidates all fields selected by the approved matcher.
+    /// Re-enumerates and checks the full previously selected identity, including
+    /// serial and release when available, even for a less specific matcher.
     ///
     /// # Errors
     ///
@@ -100,19 +130,33 @@ impl<const N: usize> HidOutput<N> {
             return Err(HidTransportError::EndpointChanged);
         }
 
-        let path = CString::new(previously_seen.path_bytes())
-            .map_err(|_| HidTransportError::InvalidPath)?;
-        let api = HidApi::new()?;
-        let still_exact = api.device_list().any(|info| {
-            info.path().to_bytes() == previously_seen.path_bytes()
-                && approved.matches(&to_endpoint_info(info))
-        });
-        if !still_exact {
-            return Err(HidTransportError::EndpointChanged);
-        }
-
-        let device = api.open_path(&path)?;
+        let device = backend::Device::open(previously_seen)?;
         Ok(Self { device })
+    }
+
+    /// Reads one input report with `hid_get_input_report`.
+    ///
+    /// This is not an interrupt `hid_read` and not a feature-report read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the HID transport error when the control transfer fails.
+    pub fn get_input_report<const REPORT_N: usize>(
+        &mut self,
+        report: &mut [u8; REPORT_N],
+    ) -> Result<usize, HidTransportError> {
+        self.device.get_input_report(report)
+    }
+
+    /// Copies the HID report descriptor with `hid_get_report_descriptor`.
+    ///
+    /// Native `LampArray` uses a 4096-byte buffer (`HID_API_MAX_REPORT_DESCRIPTOR_SIZE`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the HID transport error when the descriptor cannot be read.
+    pub fn get_report_descriptor(&self, buf: &mut [u8]) -> Result<usize, HidTransportError> {
+        self.device.get_report_descriptor(buf)
     }
 }
 
@@ -120,9 +164,7 @@ impl<const OPEN_N: usize, const REPORT_N: usize> FeatureWriter<REPORT_N> for Hid
     type Error = HidTransportError;
 
     fn send_feature_report(&mut self, report: &OutputReport<REPORT_N>) -> Result<(), Self::Error> {
-        self.device
-            .send_feature_report(report.as_bytes())
-            .map_err(Into::into)
+        self.device.send_feature_report(report.as_bytes())
     }
 }
 
@@ -130,7 +172,7 @@ impl<const OPEN_N: usize, const REPORT_N: usize> FeatureReader<REPORT_N> for Hid
     type Error = HidTransportError;
 
     fn get_feature_report(&mut self, report: &mut [u8; REPORT_N]) -> Result<usize, Self::Error> {
-        self.device.get_feature_report(report).map_err(Into::into)
+        self.device.get_feature_report(report)
     }
 }
 
@@ -138,7 +180,7 @@ impl<const OPEN_N: usize, const REPORT_N: usize> OutputWriter<REPORT_N> for HidO
     type Error = HidTransportError;
 
     fn write_output(&mut self, report: &OutputReport<REPORT_N>) -> Result<usize, Self::Error> {
-        self.device.write(report.as_bytes()).map_err(Into::into)
+        self.device.write(report.as_bytes())
     }
 }
 
@@ -146,7 +188,7 @@ impl<const OPEN_N: usize, const REPORT_N: usize> InputReader<REPORT_N> for HidOu
     type Error = HidTransportError;
 
     fn read_input(&mut self, report: &mut [u8; REPORT_N]) -> Result<usize, Self::Error> {
-        self.device.read(report).map_err(Into::into)
+        self.device.read(report)
     }
 }
 
@@ -156,6 +198,59 @@ impl<const OPEN_N: usize, const REPORT_N: usize> PendingInputReader<REPORT_N>
     type Error = HidTransportError;
 
     fn read_pending(&mut self, report: &mut [u8; REPORT_N]) -> Result<usize, Self::Error> {
-        self.device.read_timeout(report, 0).map_err(Into::into)
+        self.device.read_timeout(report, 0)
+    }
+}
+
+impl<const OPEN_N: usize, const REPORT_N: usize> TimedInputReader<REPORT_N> for HidOutput<OPEN_N> {
+    type Error = HidTransportError;
+
+    fn read_input_timeout(
+        &mut self,
+        report: &mut [u8; REPORT_N],
+        timeout_ms: i32,
+    ) -> Result<usize, Self::Error> {
+        self.device.read_timeout(report, timeout_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    pub(crate) fn haste2_endpoint(path: &[u8], usage_page: u16, usage: u16) -> HidEndpointInfo {
+        HidEndpointInfo::new(
+            Arc::from(path),
+            0x03F0,
+            0x0B97,
+            2,
+            usage_page,
+            usage,
+            None,
+            None,
+            None,
+        )
+        .with_release_number(0x1111)
+    }
+
+    #[test]
+    fn repeated_collections_on_one_node_are_listed_once() {
+        let vendor = haste2_endpoint(b"/dev/hidraw2", 0xFF90, 0xFF00);
+        let other_usage = haste2_endpoint(b"/dev/hidraw2", 0xFF90, 0x0001);
+        assert_eq!(
+            distinct(vec![vendor.clone(), other_usage.clone(), vendor.clone()]),
+            [vendor, other_usage]
+        );
+    }
+
+    #[test]
+    fn two_identical_mice_stay_ambiguous() {
+        let first = haste2_endpoint(b"/dev/hidraw2", 0xFF90, 0xFF00);
+        let second = haste2_endpoint(b"/dev/hidraw5", 0xFF90, 0xFF00);
+        assert_eq!(
+            distinct(vec![first.clone(), second.clone()]),
+            [first, second]
+        );
     }
 }

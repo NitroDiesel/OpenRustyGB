@@ -3,6 +3,7 @@
 use openrustygb_domain::{ControllerCapabilities, ControllerDescription, DeviceType, Rgb8};
 use openrustygb_driver_api::{
     ExactHidMatch, ExactWriteError, HidEndpointInfo, OutputReport, OutputWriter, PrefixTooLong,
+    write_exact,
 };
 
 pub const MATCH: ExactHidMatch = ExactHidMatch {
@@ -13,7 +14,8 @@ pub const MATCH: ExactHidMatch = ExactHidMatch {
     usage: 0xFF00,
 };
 
-pub const OUTPUT_REPORT_LEN: usize = 65;
+/// The wired device declares report ID 0x44 followed by 63 data bytes.
+pub const OUTPUT_REPORT_LEN: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WheelColorTransaction {
@@ -26,7 +28,7 @@ impl WheelColorTransaction {
     /// # Errors
     ///
     /// Returns [`PrefixTooLong`] if an approved command prefix cannot fit the
-    /// fixed 65-byte report. This would indicate a programming error.
+    /// fixed 64-byte report. This would indicate a programming error.
     pub fn new(color: Rgb8) -> Result<Self, PrefixTooLong> {
         Ok(Self {
             reports: [
@@ -52,17 +54,7 @@ impl WheelColorTransaction {
         writer: &mut W,
     ) -> Result<(), ExactWriteError<W::Error>> {
         for report in &self.reports {
-            let actual = writer
-                .write_output(report)
-                .map_err(ExactWriteError::Transport)?;
-            // The API buffer is always 65 bytes. Windows HID reports the
-            // descriptor's 64-byte payload after consuming the report-ID byte.
-            if actual != OUTPUT_REPORT_LEN && actual != OUTPUT_REPORT_LEN - 1 {
-                return Err(ExactWriteError::ShortWrite {
-                    expected: OUTPUT_REPORT_LEN - 1,
-                    actual,
-                });
-            }
+            write_exact(writer, report)?;
         }
         Ok(())
     }
@@ -147,12 +139,13 @@ mod tests {
     }
 
     #[test]
-    fn wheel_color_is_exactly_two_zero_padded_65_byte_output_reports() {
+    fn wheel_color_is_exactly_two_zero_padded_64_byte_output_reports() {
         let transaction = WheelColorTransaction::new(Rgb8::new(0x12, 0x34, 0x56)).unwrap();
         let mut writer = RecordingWriter::default();
         transaction.apply(&mut writer).unwrap();
 
         assert_eq!(writer.reports.len(), 2);
+        assert_eq!(writer.reports[0].len(), 64);
         assert_eq!(&writer.reports[0][..3], &[0x44, 0x01, 0x01]);
         assert!(writer.reports[0][3..].iter().all(|byte| *byte == 0));
         assert_eq!(
@@ -181,15 +174,21 @@ mod tests {
     }
 
     #[test]
-    fn accepts_windows_report_id_excluded_completion_length() {
+    fn rejects_a_completion_larger_than_the_numbered_report() {
         let transaction = WheelColorTransaction::new(Rgb8::new(1, 2, 3)).unwrap();
         let mut writer = RecordingWriter {
-            next_len: Some(64),
+            next_len: Some(65),
             ..RecordingWriter::default()
         };
 
-        transaction.apply(&mut writer).unwrap();
-        assert_eq!(writer.reports.len(), 2);
+        assert_eq!(
+            transaction.apply(&mut writer),
+            Err(ExactWriteError::ShortWrite {
+                expected: 64,
+                actual: 65
+            })
+        );
+        assert_eq!(writer.reports.len(), 1);
     }
 
     #[test]

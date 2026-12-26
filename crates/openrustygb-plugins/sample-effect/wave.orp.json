@@ -1,0 +1,8 @@
+{
+    "api_version": 1,
+    "description": "Sample effect: a brightness wave in the chosen color",
+    "kind": "wasm-effect",
+    "module": "wave.wasm",
+    "name": "Wave",
+    "version": "1.0.0"
+}

@@ -163,6 +163,161 @@ impl<const N: usize> OutputReport<N> {
     }
 }
 
+pub trait InterruptOut {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Writes one USB interrupt OUT transfer to `endpoint`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the transfer fails.
+    fn write_interrupt(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Self::Error>;
+}
+
+pub trait BulkIo {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Writes one USB bulk transfer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the transfer fails.
+    fn write_bulk(&mut self, endpoint: u8, data: &[u8]) -> Result<usize, Self::Error>;
+
+    /// Reads one USB bulk transfer into `data`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the transfer fails.
+    fn read_bulk(&mut self, endpoint: u8, data: &mut [u8]) -> Result<usize, Self::Error>;
+}
+
+pub trait ControlOut {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Sends one zero-length USB control transfer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the transfer fails.
+    fn write_control(
+        &mut self,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+    ) -> Result<(), Self::Error>;
+}
+
+pub trait I2cRaw {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Writes one raw I2C payload to `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the transfer fails.
+    fn write_raw(&mut self, address: u8, data: &[u8]) -> Result<(), Self::Error>;
+
+    /// Reads one raw I2C payload from `address` into `data`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the transfer fails.
+    fn read_raw(&mut self, address: u8, data: &mut [u8]) -> Result<usize, Self::Error>;
+}
+
+pub trait I2cBlock {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Reads one `SMBus` byte at `command` from `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the read fails.
+    fn read_byte_data(&mut self, address: u8, command: u8) -> Result<u8, Self::Error>;
+
+    /// Writes one `SMBus` I2C block at `command` on `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the write fails.
+    fn write_block_data(
+        &mut self,
+        address: u8,
+        command: u8,
+        data: &[u8],
+    ) -> Result<(), Self::Error>;
+}
+
+pub trait SmbusByte {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Sends `SMBus` quick write to `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the transfer fails.
+    fn write_quick(&mut self, address: u8) -> Result<(), Self::Error>;
+
+    /// Reads one `SMBus` byte at `command`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the read fails.
+    fn read_byte_data(&mut self, address: u8, command: u8) -> Result<u8, Self::Error>;
+
+    /// Writes one `SMBus` byte at `command`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the bus error when the write fails.
+    fn write_byte_data(&mut self, address: u8, command: u8, value: u8) -> Result<(), Self::Error>;
+}
+
+pub trait ControlIo {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Sends one USB control transfer that may carry an OUT payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the transfer fails.
+    fn write_control_data(
+        &mut self,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<usize, Self::Error>;
+
+    /// Completes one USB control transfer that may fill an IN payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the transfer fails.
+    fn read_control_data(
+        &mut self,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &mut [u8],
+    ) -> Result<usize, Self::Error>;
+}
+
+pub trait DeviceReset {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Resets the USB device.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the reset fails.
+    fn reset_device(&mut self) -> Result<(), Self::Error>;
+}
+
 pub trait OutputWriter<const N: usize> {
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -219,6 +374,68 @@ pub trait PendingInputReader<const N: usize> {
     ///
     /// Returns the transport's error when the non-blocking input operation fails.
     fn read_pending(&mut self, report: &mut [u8; N]) -> Result<usize, Self::Error>;
+}
+
+pub trait TimedInputReader<const N: usize> {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Reads one HID input report with a caller-selected timeout in milliseconds.
+    ///
+    /// A return value of zero means the timeout elapsed with no report available.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport's error when the timed input operation fails.
+    fn read_input_timeout(
+        &mut self,
+        report: &mut [u8; N],
+        timeout_ms: i32,
+    ) -> Result<usize, Self::Error>;
+}
+
+/// Narrow byte-stream contract for serial-backed device drivers.
+///
+/// Drivers use this trait instead of depending on a concrete OS serial-port
+/// implementation, which keeps protocol serialization independently testable.
+pub trait SerialIo {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Writes bytes to the configured serial port.
+    ///
+    /// # Errors
+    /// Returns the transport's serial write error.
+    fn write_serial(&mut self, bytes: &[u8]) -> Result<usize, Self::Error>;
+
+    /// Reads bytes from the configured serial port.
+    ///
+    /// # Errors
+    /// Returns the transport's serial read error.
+    fn read_serial(&mut self, bytes: &mut [u8]) -> Result<usize, Self::Error>;
+
+    /// Discards pending input bytes.
+    ///
+    /// # Errors
+    /// Returns the transport's serial clear-buffer error.
+    fn clear_serial_input(&mut self) -> Result<(), Self::Error>;
+
+    /// Sets the serial DTR line.
+    ///
+    /// # Errors
+    /// Returns the transport's serial control-line error.
+    fn set_serial_dtr(&mut self, level: bool) -> Result<(), Self::Error>;
+
+    /// Sets the serial RTS line.
+    ///
+    /// # Errors
+    /// Returns the transport's serial control-line error.
+    fn set_serial_rts(&mut self, level: bool) -> Result<(), Self::Error>;
+
+    /// Emits one serial BREAK condition using the transport's protocol-defined
+    /// duration.
+    ///
+    /// # Errors
+    /// Returns the transport's serial BREAK error.
+    fn send_serial_break(&mut self) -> Result<(), Self::Error>;
 }
 
 #[derive(Debug, Eq, PartialEq)]

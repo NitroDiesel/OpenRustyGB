@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod lighting;
+pub use lighting::{Effect, Lighting};
+
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 

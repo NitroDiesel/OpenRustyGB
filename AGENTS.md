@@ -1,8 +1,11 @@
 # OpenRustyGB agent entry point
 
 Before changing migration code, device drivers, UI, packaging, or releases,
-read [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md). It records the goal,
-current verified state, sources of truth, hardware rules, and completion gates.
+read [`GROK_BUILD_TRANSFER_BRIEF.md`](GROK_BUILD_TRANSFER_BRIEF.md) and
+[`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md). The brief holds the
+progress checklist. The project context holds the verified counts, the open
+Clippy findings, hardware rules, and completion gates. Ignore September 2026
+counts.
 
 Refresh migration counts with `cargo xtask inventory` and
 `cargo xtask source-audit`. The checked output is authoritative when a number in

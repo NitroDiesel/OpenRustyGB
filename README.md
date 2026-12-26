@@ -1,9 +1,94 @@
 # OpenRustyGB
 
-OpenRustyGB is an in-progress, all-Rust reimplementation of OpenRGB, pinned to
-upstream commit `8121ee29f46d58f90a56348eb5bf7a64f52f923b`. The repository currently
-contains the verified Rust foundation and its initial hardware slices.
-It is not yet a feature-parity replacement.
+OpenRustyGB is an experimental Rust reimplementation of [OpenRGB](https://github.com/CalcProgrammer1/OpenRGB/tree/68d357ca6d6ba8c088170236ca9dfc53f3c5a045)
+for Windows, Linux and macOS. It includes a native egui desktop, CLI, local SDK
+server and offline WebAssembly lighting effects.
+
+The December 2026 inventory maps 205 controller families to Rust packages.
+Most drivers still need physical testing. The desktop currently offers lighting
+previews for the wired HyperX Pulsefire Haste 2. Other drivers have varying CLI
+and offline support. See the [driver ledger](docs/migration/ported-families.md)
+and [remaining differences](docs/migration/december-2026.md).
+
+## Build and run
+
+Install Rust with rustup and the [platform build tools](docs/platforms.md).
+The first build downloads dependencies and the pinned toolchain.
+
+```sh
+git clone https://github.com/NitroDiesel/OpenRustyGB.git
+cd OpenRustyGB
+cargo run --locked --release -- --gui
+```
+
+For a native ZIP, run `cargo xtask portable` from a Git checkout. The command
+builds for the current platform and verifies the resulting development package.
+No Qt installation or separate OpenRGB source tree is required.
+
+## Desktop
+
+The desktop groups HID collections by product name and USB IDs.
+Use Ctrl+F (Command+F on macOS) to filter, drop a plugin folder to check its manifests, or copy a
+diagnostic report. Press F5 or choose Refresh to check for connected products
+again. A failed check marks the previous list as stale. A listing does not
+establish lighting support. Plugin scans inspect metadata only.
+
+With one matching wired HyperX Pulsefire Haste 2, quit NGENUITY, choose a
+wheel color and press **Preview for 3 seconds**. Opening the window, selecting
+a color and refreshing the list send no lighting commands. The preview
+streams Solid, Breathe or Spectrum at 25 frames per second, then stops without saving to the device. In a CLI test using
+the same driver, the wheel returned to its previous lighting afterward.
+
+In the wide Windows layout, an exact match can show the black or white Haste 2
+artwork from an existing NGENUITY installation. The app reads two known images as
+data and checks their SHA-256 hashes before decoding. The shell selector affects
+only the picture. A wheel diagram works without the images. Packages omit vendor artwork, and NGENUITY does not need to run.
+
+## Lighting profiles
+
+Choose **Profiles**, select a color, enter a name and choose **Save as new**.
+Loading a profile changes the color picker only. Profiles work offline without
+a connected mouse. The following commands use the same files as the desktop.
+
+```sh
+cargo run -p openrustygb -- save-color-profile "Desk light" 1234AB
+cargo run -- save-lighting-profile "Slow pulse" 00BBFF breathe 75 3000
+cargo run -- show-lighting-profile "Slow pulse"
+cargo run -p openrustygb -- list-profiles
+cargo run -p openrustygb -- show-color-profile "Desk light"
+```
+
+The app stores OpenRGB v6 JSON base colors in the `profiles` subfolder of
+`%APPDATA%\OpenRustyGB` on Windows, `~/Library/Application Support/OpenRustyGB`
+on macOS and `$XDG_CONFIG_HOME/OpenRustyGB` on Linux (default
+`~/.config/OpenRustyGB`). Set `OPENRUSTYGB_CONFIG_DIR` to an absolute path to
+use a separate directory. Saving always creates a new file. An optional
+`openrustygb` object stores effect, brightness and cycle length. Profiles without
+that object open as solid colors. Controller-specific settings remain separate.
+
+## Local SDK server
+
+`cargo run -- --server` starts read-only discovery on 127.0.0.1 port 6742.
+Use `--server-port 0` for a free port. Stop with Ctrl+C. The server polls for a
+unique wired Haste 2 every two seconds. Black stands in for its unknown color.
+Default discovery refuses writes and keeps saved profiles private.
+
+Local clients do not authenticate. Use these optional modes only if you trust
+other processes on your computer.
+
+- `--server --virtual` exposes saved profile names and base colors to local
+  clients. They can load colors and send updates to a software wheel. This
+  mode has no hardware access and does not write profile files.
+- `--server --preview-once --confirm-reversible-write` lets the first valid
+  local color command within 30 seconds start one three-second hardware preview.
+  Changing the matched device revokes permission.
+
+## Offline effect rendering
+
+Use `cargo run -- render-effect wave.orp.json 12 00BBFF 25` with the
+[compiled sample](docs/architecture/effect-plugins.md). The sandbox accepts
+import-free WebAssembly effects. Frames go to standard output. Scanning a
+plugin folder in the desktop never starts a module.
 
 ## Experimental status
 
@@ -14,13 +99,11 @@ Rust driver should be treated as unverified: it may behave incorrectly, fail to
 work, or carry the usual risks of reverse-engineered hardware control. Do not
 rely on this development build for production use.
 
-The original C++/Qt source remains in the tree as a migration reference while
-the checked port inventory is completed. It is not linked into the Rust
-binary. There are no supported installers or parity release yet. Run
-`cargo xtask inventory --require-parity` to check the release-blocking driver
-gate. The final contraction removes the entire native reference tree. Run
-`cargo xtask source-audit --require-rust-only` to enforce that no C, C++,
-Objective-C, headers, Qt, CMake, or qmake files remain.
+The pinned C and C++ sources have been removed from this working tree.
+`cargo xtask inventory --require-parity` and
+`cargo xtask source-audit --require-rust-only` both pass here. There are no supported installers or parity release yet.
+See [platform setup and local verification](docs/platforms.md). Raw USB now uses `nusb` and requires WinUSB on Windows.
+HID devices use a separate transport. The macOS backend uses the Rust hidra fork and still needs native testing. Release dependencies and binaries still require a separate audit.
 
 See [PRODUCT.md](PRODUCT.md),
 [the accepted architecture](docs/architecture/ARCHITECTURE.md), and
@@ -30,179 +113,4 @@ current contract. Cloud agents should begin with
 
 ## Upstream OpenRGB reference
 
-## ![OpenRGB](Documentation/Images/OpenRGB.png "OpenRGB Logo")
-
-![Pipeline Status](https://gitlab.com/CalcProgrammer1/OpenRGB/badges/master/pipeline.svg)
-
-One of the biggest complaints about RGB is the software ecosystem surrounding it.  Every manufacturer has their own app, their own brand, their own style.  If you want to mix and match devices, you end up with a ton of conflicting, functionally identical apps competing for your background resources.  On top of that, these apps are proprietary and Windows-only.  Some even require online accounts.  What if there was a way to control all of your RGB devices from a single app, on Windows, Linux, and MacOS, without any nonsense?  That is what OpenRGB sets out to achieve.  One app to rule them all.
-
-## Features
-
-* Set colors and select effect modes for a wide variety of RGB hardware
-* Save and load profiles
-* Control lighting from third party software using the OpenRGB SDK
-* Command line interface
-* Connect multiple instances of OpenRGB to synchronize lighting across multiple PCs
-* Can operate standalone or in a client/headless server configuration
-* View device information
-* No official/manufacturer software required
-* Graphical view of device LEDs makes creating custom patterns easy
-
-![OpenRGB_Device_View](Documentation/Images/OpenRGB_Screenshot.png "OpenRGB Device View Screenshot")
-
-## Website
-
-* Check out our website at [openrgb.org](https://openrgb.org)
-
-## Supported Devices
-
-* See the [Supported Devices](https://openrgb.org/devices.html) page for the current list of supported devices.
-
-## WARNING!
-
-This project interacts directly with hardware using reverse engineered protocols.  While we do our best to make sure we're sending the right data, there is always some risk in sending data to hardware when we don't understand exactly how that hardware works.  There have been issues in the past with certain hardware getting damaged/bricked and we have either disabled or fixed the offending code.  That said, with OpenRGB always changing and the landscape of RGB devices being of widely varying quality, we can't guarantee it won't happen again.  By installing and using OpenRGB you accept this risk.
-
-## Download OpenRGB
-
-  * Pre-built binaries are available for the following platforms:
-    * Windows
-    * Linux (AppImage, .deb, and .rpm)
-    * MacOS
-  * Released versions are available to download on [OpenRGB.org](https://openrgb.org/releases.html) or under [Releases](https://gitlab.com/CalcProgrammer1/OpenRGB/-/releases/permalink/latest).
-  * Experimental (aka Pipeline) versions are available to download on [OpenRGB.org](https://openrgb.org/index.html#pl).
-  * On Windows, you will need the **Microsoft Visual 2019 C++ runtime** installed.  You can get it [here](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170#latest-supported-redistributable-version).
-  * An official Flatpak release is [available on Flathub](https://flathub.org/apps/details/org.openrgb.OpenRGB)
-    * Note: If using the AppImage or Flatpak versions, ensure you [install the latest udev rules](Documentation/UdevRules.md).
-  * Released versions are officially packaged for various distributions including Alpine, Fedora, and Arch.
-  * Arch users can also install from the [Extra repository](https://archlinux.org/packages/extra/x86_64/openrgb/) or from the AUR for the [pipeline](https://aur.archlinux.org/packages/openrgb-git/) version.
-
-## Compile OpenRGB
-
-  * Instructions for compiling from source are [available here](Documentation/Compiling.md).
-
-## Setup Device Access
-
-  * After installing OpenRGB, please see the [SMBus Access](Documentation/SMBusAccess.md) and [USB Access](Documentation/USBAccess.md) pages for instructions on setting up access to your RGB devices.
-
-## Join Our Discord
-
-* https://discord.gg/AQwjJPY
-
-## Follow Us On Mastodon
-
-* https://floss.social/@OpenRGB
-
-## Visit Our Lemmy Community
-
-* https://lemmy.ml/c/OpenRGB
-
-## How-Tos and FAQs
-
-* [Windows Setup and Usage](https://gitlab.com/OpenRGBDevelopers/OpenRGB-Wiki/-/blob/stable/User-Documentation/OpenRGB-Windows-Setup-and-Usage.md)
-* [Frequently Asked Questions](https://gitlab.com/OpenRGBDevelopers/OpenRGB-Wiki/-/blob/stable/User-Documentation/Frequently-Asked-Questions.md)
-
-## Support OpenRGB
-
-* OpenRGB is a project I created to solve a problem I had with the RGB ecosystem.  My goal isn't to make money off of this project.  That said, people have requested to donate, and donations allow me to buy more RGB stuff to reverse engineer.
-* [Donate via PayPal](https://www.paypal.com/cgi-bin/webscr?cmd=_donations&business=4VPTFMD3G4QVG&item_name=OpenRGB+Development&currency_code=USD&source=url)
-* [Become a Patron](https://www.patreon.com/CalcProgrammer1) (I'm not doing any Patreon-exclusive content, it's purely for donation)
-* Donate via Bitcoin: 1N83YPu7btXYadPS1neB9zX7X1QTdpyZQ
-
-## History of OpenRGB
-
-* OpenRGB is a continuation of OpenAuraSDK, which itself was created out of reverse engineering work done on the Keyboard Visualizer project.  For a complete history of the RGB projects that led to OpenRGB's creation, see the [History page](https://gitlab.com/OpenRGBDevelopers/OpenRGB-Wiki/-/blob/stable/History-of-OpenRGB.md).
-
-## Contributing
-
-* Want to contribute support for a new device?  Check out the [RGBController API](Documentation/RGBControllerAPI.md) page for documentation of how OpenRGB implements device control.
-* Want to create a new OpenRGB SDK client implementation?  Check out the [OpenRGB SDK Documentation](Documentation/OpenRGBSDK.md) page for documentation of how the OpenRGB SDK network protocol functions.
-* Please read the [Contributing Guidelines](CONTRIBUTING.md) before starting work on your new changes.
-
-## OpenRGB SDK
-
-* OpenRGB provides a network interface for controlling supported RGB devices from other software.  These projects implement the OpenRGB SDK and provide additional ways for you to control your lighting setup.
-
-  * [OpenRGB Python Client](https://github.com/jath03/openrgb-python) (by jath03)
-  * [OpenRGB Python Client (deprecated)](https://github.com/bahorn/OpenRGB-PyClient) (by bahorn)  
-  * [OpenRGB Node.js Client](https://github.com/vlakreeh/openrgb) (by vlakreeh)
-  * [D-Bus Connector for OpenRGB](https://github.com/Vinno97/OpenRGB-DBus-Connector) (by Vinno97)
-  * [OpenRGB.NET - C# OpenRGB Client](https://github.com/diogotr7/OpenRGB.NET) (by diogotr7)
-  * [OpenRGB-Client - Java Client](https://gitlab.com/mguimard/openrgb-client) (by morg)
-  * [OpenRGB-SDK - NodeJS client](https://www.npmjs.com/package/openrgb-sdk) (by Mola19)
-  * [OpenRGB-cppSDK - C++ client](https://github.com/Youda008/OpenRGB-cppSDK) (by Youda008)
-  * [openrgb-rs2 - Rust client](https://github.com/Achtuur/openrgb-rs2) (by nicoulaj & Achtuur)
-
-## Applications Supporting OpenRGB SDK
-
-* While OpenRGB itself only provides control over the lighting effects built into hardware, several open source applications can use the OpenRGB SDK to provide synchronized lighting effects for your devices.
-
-  * [Keyboard Visualizer](https://gitlab.com/CalcProgrammer1/KeyboardVisualizer) (by CalcProgrammer1)
-  * [OpenRGB E1.31 Receiver](https://gitlab.com/CalcProgrammer1/OpenRGBE131Receiver) (by me)
-  * [Aurora](https://github.com/Aurora-RGB/Aurora) (OpenRGB support added by diogotr7)
-  * [Artemis](https://github.com/Artemis-RGB/Artemis) (OpenRGB support added by diogotr7)
-  * [RemoteLight](https://github.com/Drumber/RemoteLight) (by Drumber, requires OpenRGB plugin)
-  * [OpenRGB-python-FX](https://github.com/herosilas12/OpenRGB-python-FX) (by herosilas12)
-  * [AllMyLights](https://github.com/sparten11740/allmylights) (by sparten11740)
-  * [OpenRGBRemote](https://gitlab.com/mguimard/openrgbremote) (by morg)
-  * [PiLED](https://github.com/PolisanTheEasyNick/PiLED) (by PolisanTheEasyNick)
-
-## OpenRGB Plugins
-
-* OpenRGB provides a plugin interface for adding features to the OpenRGB application.  The following projects provide additional functionality in the form of plugins.
-
-  * [OpenRGB Effects Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBEffectsPlugin) (by herosilas12, morg)
-  * [OpenRGB Visual Map Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBVisualMapPlugin) (by morg)
-  * [OpenRGB E1.31 Receiver Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBE131ReceiverPlugin) (by CalcProgrammer1)
-  * [OpenRGB Scheduler Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBSchedulerPlugin) (by morg)
-  * [OpenRGB Skin Plugin](https://gitlab.com/OpenRGBDevelopers/openrgbskinplugin) (by morg)
-  * [OpenRGB Hardware Sync Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBHardwareSyncPlugin) (by morg)
-  * [OpenRGB Http Hook Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBHttpHookPlugin) (by morg)
-  * [OpenRGB Razer Extras Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBRazerExtrasPlugin) (by morg)
-  * [OpenRGB Fan Hardware Sync Plugin](https://gitlab.com/OpenRGBDevelopers/OpenRGBFanSyncPlugin) (by Shady)
-  * [OpenRGB Ambient Plugin](https://github.com/krojew/OpenRGB-Ambient) (by krojew)
-
-## Projects Used
-
-* OpenRGB directly relies upon these projects.
-  * PawnIO: https://pawnio.eu/
-  * libusb: https://github.com/libusb/libusb
-  * hidapi: https://github.com/libusb/hidapi
-  * libe131: https://github.com/hhromic/libe131
-  * NVFC: https://github.com/graphitemaster/NVFC
-  * Qt-Plus (ColorWheel): https://github.com/liuyanghejerry/Qt-Plus
-  * AMD ADL Libraries: https://github.com/GPUOpen-LibrariesAndSDKs/display-library
-  * hueplusplus: https://github.com/enwi/hueplusplus
-  * httplib: https://github.com/yhirose/cpp-httplib
-  * mdns: https://github.com/mjansson/mdns
-  * macUSPCIO: https://github.com/ShadyNawara/macUSPCIO
-
-## Projects Researched
-
-* While no code from these projects directly made its way into OpenRGB, these projects have been invaluable resources for protocol information.
-
-  * OpenRazer: https://github.com/openrazer/openrazer
-  * OpenRazer-Win32: https://github.com/CalcProgrammer1/openrazer-win32
-  * ckb-next: https://github.com/ckb-next/ckb-next
-  * linux_thermaltake_riing: https://github.com/chestm007/linux_thermaltake_riing
-  * Aura Addressable Header Controller: https://gitlab.com/cneil02/aura-addressable-header-controller
-  * OpenPyAURA: https://gitlab.com/thelastguardian/openpyaura
-  * AsrLed: https://github.com/EUA/AsrLed
-  * asrock-leds: https://github.com/RattyDAVE/asrock-leds
-  * hue-plus: https://github.com/kusti8/hue-plus
-  * rogauracore: https://github.com/wroberts/rogauracore
-  * msi-rgb: https://github.com/nagisa/msi-rgb
-  * OpenCorsairLink: https://github.com/audiohacked/OpenCorsairLink
-  * msi-keyboard: https://github.com/bparker06/msi-keyboard
-  * rivalcfg: https://github.com/flozz/rivalcfg
-  * VRMTool: https://github.com/rbrune/VRMtool
-  * g810-led: https://github.com/MatMoul/g810-led
-  * liquidctl: https://github.com/jonasmalacofilho/liquidctl
-  * kraken-unleashed: https://github.com/Cesarsk/kraken-unleashed
-  * Annemone: https://github.com/manualmanul/Annemone
-  * libcmmk: https://github.com/chmod222/libcmmk
-  * Signal RGB Plugins: https://gitlab.com/signalrgb/signal-plugins/-/tree/master/Plugins
-  * k550-macos: https://github.com/vookimedlo/ck550-macos/tree/master
-  * luxafor-python: https://github.com/vmitchell85/luxafor-python
-  * dreamcheekyusb: https://github.com/gbrayut/dreamcheekyusb
-  * omen-light: https://github.com/chiahsing/omen-light
-  
+The [upstream source](https://github.com/CalcProgrammer1/OpenRGB/tree/68d357ca6d6ba8c088170236ca9dfc53f3c5a045) provides the compatibility reference. See [LICENSE](LICENSE) for the GPL terms.

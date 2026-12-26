@@ -1,0 +1,19 @@
+# Builds separately from the OpenRustyGB workspace. See docs/architecture/effect-plugins.md.
+[package]
+name = "openrustygb-sample-wave"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-2.0-only"
+publish = false
+
+[lib]
+name = "wave"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+[workspace]

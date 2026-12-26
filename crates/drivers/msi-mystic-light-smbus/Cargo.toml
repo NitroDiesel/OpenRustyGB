@@ -1,0 +1,13 @@
+[package]
+name = "openrustygb-driver-msi-mystic-light-smbus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+openrustygb-domain = { path = "../../openrustygb-domain" }
+
+[lints]
+workspace = true

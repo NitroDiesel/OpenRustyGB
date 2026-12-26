@@ -3,16 +3,17 @@
 ## Mission
 
 OpenRustyGB is an all-Rust reimplementation of OpenRGB pinned to upstream commit
-`8121ee29f46d58f90a56348eb5bf7a64f52f923b`. Preserve the observable behavior,
+`68d357ca6d6ba8c088170236ca9dfc53f3c5a045`. Preserve the observable behavior,
 features, protocols, layouts, compatibility surfaces, and platform support of
 that version. Rebuild those ideas with Rust-owned architecture instead of
 translating the C++ class graph line by line.
 
 The final source tree and shipped artifacts must contain no C, C++,
 Objective-C, native headers, Qt, qmake, native application CMake, or C/C++ FFI
-dependency. Native code currently remains only as an unshipped migration
-reference. A successful conversion replaces verified behavior before deleting
-its native owner.
+dependency. The pinned C and C++ sources have been removed from this checkout.
+The source audit does not cover native linkage in transitive dependencies.
+A successful conversion replaces verified behavior before
+deleting its native owner.
 
 The public repository is
 [`NitroDiesel/OpenRustyGB`](https://github.com/NitroDiesel/OpenRustyGB). `main`
@@ -39,28 +40,73 @@ When documentation and executable checks disagree, investigate the drift and
 repair both in the same change. Do not make a stale count look current by
 editing prose alone.
 
-## Verified state
+See the [December change tracker](migration/december-2026.md) before reviewing an existing driver.
 
-Snapshot: 2026-09-04, after the AOC GK500 keyboard migration.
+## Progress
 
-- 45 of 197 pinned controller families are contracted to Rust.
-- 180 of 224 detector sources remain native; 44 detector sources have Rust
-  owners.
-- 46 Rust driver packages exist. One package is the requested HyperX Pulsefire
-  Haste 2 support that did not replace an upstream pinned family.
-- 1,878 C/C++/Objective-C source or header files and 48 native or Qt build
-  descriptions remain.
-- The Rust-only source gate is intentionally blocked. There is no supported
-  parity installer or release yet.
-- Windows, Linux, and macOS CI validate formatting, strict Clippy, workspace
-  tests, inventory consistency, and the expected release block.
-- Packet fixtures and fake transports are evidence of serialization behavior.
-  They are not physical-hardware validation. The port ledger states whether a
-  matching device was present for each contracted family.
+Windows validation used Rust 1.97.1 on 2026-12-26. Verify changed families
+against the pin before extending the inventory.
 
-Run the two `xtask` commands before relying on these snapshot counts. The port
-ledger names every completed family; keep this file compact instead of copying
-that list here.
+- [x] The strict inventory counts 205/205 families, 249 detector sources and
+  208 Rust driver packages. No native family directories or detector sources
+  remain. Keep `Controllers/.gitkeep` so fresh checkouts retain the directory.
+- [x] The Rust-only source audit counts zero native sources, headers or native
+  build descriptions. It excludes prebuilt libraries and Cargo dependencies.
+- [x] Formatting, strict workspace Clippy, workspace tests and
+  `git diff --check` passed on Windows. CI now requires both strict xtask gates.
+- [x] Two no-argument launches exited 0 with identical Haste 2 probe output.
+  The native GUI opened on the Plugins tab with a sample manifest folder and
+  closed normally. Keyboard, filtering, copy and drop behavior have egui tests.
+- [x] Verified a [local Windows x64 portable ZIP](../packaging/windows/README.md)
+  by checksum, extraction, import inspection and clean GUI startup and shutdown.
+  The release-profile executable imports WinUSB, HID and VCRUNTIME140. The
+  lockfile no longer contains `rusb` or `libusb1-sys`.
+- [x] Verified color profiles across CLI processes and SDK v6 discovery,
+  fragmented and pipelined requests and invalid-ID recovery over loopback.
+- [x] Windows-hosted checks cover Linux x64 and macOS arm64 and x64. See
+  [native and cross-platform checks](platforms.md) for the remaining runtime gates.
+- [x] The owner saw the wired Haste 2 wheel hold magenta for the three-second
+  CLI preview and then revert. The earlier one-shot cyan test showed no
+  visible change. No other hardware was tested.
+  See [the hardware record](architecture/grounding.md#windows-check-on-2026-12-26).
+- [ ] Mouse input, DPI, polling, reconnect and full teardown checks remain open.
+- [ ] Native Linux and macOS runs, full product behavior, release dependency
+  and binary audits, and installation tests remain open.
+
+## Current limitations and next checks
+
+- The GUI groups HID products, refreshes the list on demand, checks
+  `*.orp.json` metadata and can copy a report. No native plugins execute.
+  Its only lighting command is a user-triggered three-second wheel preview
+  for a unique exact Haste 2 match.
+- Profile and settings codecs round-trip their fixtures and preserve the source
+  spelling of finite fractional and exponent numbers. Plain integers must fit
+  `i64`. The desktop and CLI can create and load named v6 JSON base colors.
+  The optional OpenRustyGB object stores Solid, Breathe or Spectrum, brightness
+  and period. Loading changes the editor only. Controller-specific settings remain open.
+- The SDK server binds to IPv4 loopback without client authentication. Default
+  discovery polls for a unique Haste 2 and refuses changes. Virtual mode lets
+  local clients list saved names and load base colors into a software wheel.
+  Preview-once requires explicit confirmation and permits one three-second
+  hardware preview within 30 seconds. See [SDK options](../README.md#local-sdk-server).
+- The CLI runs bounded WebAssembly effects offline. See the
+  [effect contract](architecture/effect-plugins.md). Desktop scans read metadata only.
+- The Windows native HID backend cannot read input control reports for the
+  Alienware AW3423DWF. This command refuses before I/O. Do not substitute
+  feature reports or interrupt reads.
+- The lockfile audit found no known vulnerabilities after the dependency
+  updates. It flagged five unmaintained packages. Review replacements before
+  release and repeat the audit as advisories change.
+- Raw USB uses `nusb` and requires a WinUSB interface on Windows. The Haste 2
+  uses the separate HID transport. No physical raw USB transfer was tested.
+  The macOS transport uses a vendored Rust hidra fork. Verify exclusive access,
+  report types, descriptors, immediate close and disconnect on a Mac.
+  Keep the [dependency gate](migration/rust-only-contract.md) open meanwhile.
+- Keep Haste 2 previews explicit and bounded. Close NGENUITY and its lighting
+  services before testing. No additional physical tests are authorized.
+
+Keep the pin at `68d357ca6d6ba8c088170236ca9dfc53f3c5a045`. Do not commit,
+push, tag or publish an installer unless the owner asks.
 
 ## What has been built
 
@@ -68,9 +114,9 @@ The repository has a working Rust workspace with domain values, driver
 capability traits, HID transport with feature-report reads and writes,
 controller actors, a CLI integration path,
 family-owned driver packages, packet-level tests, and checked migration audits.
-Completed drivers preserve exact HID matching, layouts, mode metadata,
-validation, packet serialization, pacing, lifecycle messages, and guarded write
-paths appropriate to each upstream family.
+The package inventory is complete. The ledger records the scope and evidence
+available for each family. Live behavior remains unverified unless explicitly
+documented.
 
 Recent contracted keyboard families include Skyloong GK104 Pro, Anne Pro 2,
 Ionico, XPG Summoner, Ducky, Thermaltake Poseidon Z RGB, Red Square Keyrox, and
@@ -124,7 +170,8 @@ read.
   output.
 - Match the full endpoint identity required by upstream. Refuse ambiguous
   matches instead of selecting the first device.
-- Require `--confirm-reversible-write` for transient lighting changes.
+- Require `--confirm-reversible-write` for CLI lighting changes. The desktop
+  permits only the explicit three-second preview button for the matched wheel.
 - Require `--confirm-persistent-write` for save, profile-memory, firmware-mode,
   or potentially retained hardware-effect changes.
 - Keep firmware updates, resets, arbitrary reports, and persistent device-memory
@@ -148,11 +195,10 @@ cargo xtask source-audit --require-rust-only
 git diff --check
 ```
 
-During migration, the final command with `--require-rust-only` must fail because
-native source still exists. Treat an unexpected pass as an audit defect until
-the entire parity ledger is complete. At release time, both
 `cargo xtask inventory --require-parity` and
-`cargo xtask source-audit --require-rust-only` must pass.
+`cargo xtask source-audit --require-rust-only` both pass on this checkout.
+Treat a later failure as a regression. A source audit cannot certify
+dependencies or binaries. Inspect release linkage separately.
 
 ## Publication boundary
 

@@ -1,0 +1,1134 @@
+//! macOS backend: `IOHIDManager` / `IOHIDDevice` through hand-written `IOKit` FFI.
+//!
+//! * Device paths use the modern `DevSrvsID:<registry-entry-id>` form.
+//! * Each open device runs a dedicated read thread pumping a private
+//!   `CFRunLoop` mode; input reports land in a bounded queue (30 entries,
+//!   oldest dropped first).
+//! * Exclusive open maps to `kIOHIDOptionsTypeSeizeDevice`; the default is
+//!   shared.
+//!
+//! CoreFoundation declarations come from `core-foundation-sys` (which links
+//! the framework); the `IOKit` symbols below link `IOKit.framework` directly.
+
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+
+use core_foundation_sys::array::{
+    CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef,
+};
+use core_foundation_sys::base::{
+    kCFAllocatorDefault, CFAllocatorRef, CFGetTypeID, CFIndex, CFRelease, CFTypeRef,
+};
+use core_foundation_sys::data::{CFDataGetBytePtr, CFDataGetLength, CFDataGetTypeID, CFDataRef};
+use core_foundation_sys::dictionary::{
+    CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef, CFMutableDictionaryRef,
+};
+use core_foundation_sys::number::{
+    kCFNumberSInt32Type, CFNumberGetTypeID, CFNumberGetValue, CFNumberRef,
+};
+use core_foundation_sys::runloop::{
+    kCFRunLoopDefaultMode, kCFRunLoopRunFinished, kCFRunLoopRunStopped, CFRunLoopAddSource,
+    CFRunLoopGetCurrent, CFRunLoopGetMain, CFRunLoopRef, CFRunLoopRemoveSource, CFRunLoopRunInMode,
+    CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceRef, CFRunLoopSourceSignal,
+    CFRunLoopStop, CFRunLoopWakeUp,
+};
+use core_foundation_sys::set::{CFSetGetCount, CFSetGetValues, CFSetRef};
+use core_foundation_sys::string::{
+    kCFStringEncodingUTF8, CFStringCreateWithCString, CFStringGetCString, CFStringGetCStringPtr,
+    CFStringGetLength, CFStringGetMaximumSizeForEncoding, CFStringGetTypeID, CFStringRef,
+};
+
+use super::queue::ReportQueue;
+use super::{payload_after_report_id, HidBackend, HidDeviceBackend};
+use crate::error::{HidError, HidResult};
+use crate::{BusType, DeviceInfo};
+
+// --- IOKit FFI ----------------------------------------------------------------
+//
+// Hand-written declarations for the small IOHIDManager/IOHIDDevice/IORegistry
+// surface this backend needs (IOKit/hid/IOHIDLib.h, IOKit/IOKitLib.h).
+
+#[allow(non_camel_case_types)]
+type io_object_t = u32; // mach_port_t
+#[allow(non_camel_case_types)]
+type io_service_t = io_object_t;
+type IOOptionBits = u32;
+type IOReturn = i32; // kern_return_t
+type IOHIDManagerRef = *mut c_void;
+type IOHIDDeviceRef = *mut c_void;
+type IOHIDReportType = u32;
+
+/// `IOHIDReportCallback` from IOHIDDevice.h.
+type IOHIDReportCallback = unsafe extern "C" fn(
+    context: *mut c_void,
+    result: IOReturn,
+    sender: *mut c_void,
+    report_type: IOHIDReportType,
+    report_id: u32,
+    report: *mut u8,
+    report_length: CFIndex,
+);
+
+/// `IOHIDCallback` from IOHIDDevice.h (used for removal notification).
+type IOHIDCallback =
+    unsafe extern "C" fn(context: *mut c_void, result: IOReturn, sender: *mut c_void);
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: IOOptionBits) -> IOHIDManagerRef;
+    fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
+    fn IOHIDManagerCopyDevices(manager: IOHIDManagerRef) -> CFSetRef;
+
+    fn IOHIDDeviceCreate(allocator: CFAllocatorRef, service: io_service_t) -> IOHIDDeviceRef;
+    fn IOHIDDeviceOpen(device: IOHIDDeviceRef, options: IOOptionBits) -> IOReturn;
+    fn IOHIDDeviceClose(device: IOHIDDeviceRef, options: IOOptionBits) -> IOReturn;
+    fn IOHIDDeviceGetProperty(device: IOHIDDeviceRef, key: CFStringRef) -> CFTypeRef;
+    fn IOHIDDeviceSetReport(
+        device: IOHIDDeviceRef,
+        report_type: IOHIDReportType,
+        report_id: CFIndex,
+        report: *const u8,
+        report_length: CFIndex,
+    ) -> IOReturn;
+    fn IOHIDDeviceGetReport(
+        device: IOHIDDeviceRef,
+        report_type: IOHIDReportType,
+        report_id: CFIndex,
+        report: *mut u8,
+        report_length: *mut CFIndex,
+    ) -> IOReturn;
+    fn IOHIDDeviceRegisterInputReportCallback(
+        device: IOHIDDeviceRef,
+        report: *mut u8,
+        report_length: CFIndex,
+        callback: Option<IOHIDReportCallback>,
+        context: *mut c_void,
+    );
+    fn IOHIDDeviceRegisterRemovalCallback(
+        device: IOHIDDeviceRef,
+        callback: Option<IOHIDCallback>,
+        context: *mut c_void,
+    );
+    fn IOHIDDeviceScheduleWithRunLoop(
+        device: IOHIDDeviceRef,
+        run_loop: CFRunLoopRef,
+        run_loop_mode: CFStringRef,
+    );
+    fn IOHIDDeviceUnscheduleFromRunLoop(
+        device: IOHIDDeviceRef,
+        run_loop: CFRunLoopRef,
+        run_loop_mode: CFStringRef,
+    );
+    fn IOHIDDeviceGetService(device: IOHIDDeviceRef) -> io_service_t;
+
+    fn IORegistryEntryGetRegistryEntryID(entry: io_object_t, entry_id: *mut u64) -> IOReturn;
+    fn IORegistryEntryIDMatching(entry_id: u64) -> CFMutableDictionaryRef;
+    /// Search a registry entry (and, with the parent-iterate option, its
+    /// ancestors) for a property. Returns a +1 CF reference or null.
+    fn IORegistryEntrySearchCFProperty(
+        entry: io_service_t,
+        plane: *const c_char,
+        key: CFStringRef,
+        allocator: CFAllocatorRef,
+        options: u32,
+    ) -> CFTypeRef;
+    /// Consumes one reference of `matching`.
+    fn IOServiceGetMatchingService(
+        main_port: io_object_t,
+        matching: CFDictionaryRef,
+    ) -> io_service_t;
+    fn IOObjectRelease(object: io_object_t) -> IOReturn;
+}
+
+/// `kIOReturnSuccess` / `KERN_SUCCESS`.
+const IO_RETURN_SUCCESS: IOReturn = 0;
+/// `kIORegistryIterateRecursively | kIORegistryIterateParents`, search the
+/// entry and walk up its ancestors.
+const IO_REGISTRY_ITERATE_PARENTS_RECURSIVELY: u32 = 0x1 | 0x2;
+/// `kIOMasterPortDefault` / `kIOMainPortDefault`: 0 means "use the default".
+const IO_MASTER_PORT_DEFAULT: io_object_t = 0;
+/// `kIOHIDOptionsTypeNone` (shared open).
+const IOHID_OPTIONS_TYPE_NONE: IOOptionBits = 0;
+/// `kIOHIDOptionsTypeSeizeDevice` (exclusive open).
+const IOHID_OPTIONS_TYPE_SEIZE_DEVICE: IOOptionBits = 1;
+/// `kIOHIDManagerOptionNone`.
+const IOHID_MANAGER_OPTION_NONE: IOOptionBits = 0;
+/// `kIOHIDReportTypeInput`.
+const IOHID_REPORT_TYPE_INPUT: IOHIDReportType = 0;
+/// `kIOHIDReportTypeOutput`.
+const IOHID_REPORT_TYPE_OUTPUT: IOHIDReportType = 1;
+/// `kIOHIDReportTypeFeature`.
+const IOHID_REPORT_TYPE_FEATURE: IOHIDReportType = 2;
+
+// IOHIDDevice property keys (IOKit/hid/IOHIDKeys.h).
+const KEY_VENDOR_ID: &str = "VendorID"; // kIOHIDVendorIDKey
+const KEY_PRODUCT_ID: &str = "ProductID"; // kIOHIDProductIDKey
+const KEY_SERIAL_NUMBER: &str = "SerialNumber"; // kIOHIDSerialNumberKey
+const KEY_MANUFACTURER: &str = "Manufacturer"; // kIOHIDManufacturerKey
+const KEY_PRODUCT: &str = "Product"; // kIOHIDProductKey
+const KEY_VERSION_NUMBER: &str = "VersionNumber"; // kIOHIDVersionNumberKey
+const KEY_PRIMARY_USAGE_PAGE: &str = "PrimaryUsagePage"; // kIOHIDPrimaryUsagePageKey
+const KEY_PRIMARY_USAGE: &str = "PrimaryUsage"; // kIOHIDPrimaryUsageKey
+const KEY_DEVICE_USAGE_PAIRS: &str = "DeviceUsagePairs"; // kIOHIDDeviceUsagePairsKey
+const KEY_DEVICE_USAGE_PAGE: &str = "DeviceUsagePage"; // kIOHIDDeviceUsagePageKey
+const KEY_DEVICE_USAGE: &str = "DeviceUsage"; // kIOHIDDeviceUsageKey
+const KEY_TRANSPORT: &str = "Transport"; // kIOHIDTransportKey
+const KEY_MAX_INPUT_REPORT_SIZE: &str = "MaxInputReportSize"; // kIOHIDMaxInputReportSizeKey
+const KEY_REPORT_DESCRIPTOR: &str = "ReportDescriptor"; // kIOHIDReportDescriptorKey
+
+/// Device path prefix, the modern `DevSrvsID:%llu` form.
+const PATH_PREFIX: &str = "DevSrvsID:";
+
+// --- pure helpers --------------------------------------------------------------
+
+/// Parse a `DevSrvsID:<decimal id>` path into the `IORegistry` entry ID.
+fn parse_dev_srvs_id(path: &str) -> Option<u64> {
+    path.strip_prefix(PATH_PREFIX)?.parse().ok()
+}
+
+/// Format an `IORegistry` entry ID as a `DevSrvsID:` path.
+fn format_dev_srvs_id(entry_id: u64) -> String {
+    format!("{PATH_PREFIX}{entry_id}")
+}
+
+/// Map a `kIOHIDTransportKey` value onto [`BusType`].
+///
+/// IOHIDKeys.h spells Bluetooth LE as `BluetoothLowEnergy`; some stacks
+/// report it with spaces, so both are accepted.
+fn bus_type_from_transport(transport: &str) -> BusType {
+    match transport {
+        "USB" => BusType::Usb,
+        "Bluetooth" | "BluetoothLowEnergy" | "Bluetooth Low Energy" => BusType::Bluetooth,
+        "I2C" => BusType::I2c,
+        "SPI" => BusType::Spi,
+        _ => BusType::Unknown,
+    }
+}
+
+// --- CoreFoundation helpers -----------------------------------------------------
+
+/// An owned (+1) CoreFoundation reference, released on drop.
+///
+/// Everything this backend creates or copies out of the `IORegistry` comes back
+/// under the CF "Create rule" and has to be released exactly once. Doing that
+/// by hand meant pairing every `cfstr`/`IORegistryEntrySearchCFProperty` with
+/// a `CFRelease` on every path out of the function.
+struct CfRef(CFTypeRef);
+
+impl CfRef {
+    /// Take ownership of a +1 reference, or `None` if it is null.
+    ///
+    /// # Safety
+    /// `value` must be a reference this caller owns; it is released on drop.
+    unsafe fn from_create(value: CFTypeRef) -> Option<Self> {
+        // Not `then_some`: that builds the `CfRef` eagerly and drops it when
+        // the condition is false, which would `CFRelease(NULL)`.
+        if value.is_null() {
+            None
+        } else {
+            Some(CfRef(value))
+        }
+    }
+
+    fn as_type_ref(&self) -> CFTypeRef {
+        self.0
+    }
+}
+
+impl Drop for CfRef {
+    fn drop(&mut self) {
+        // SAFETY: the reference is owned and released only here.
+        unsafe { CFRelease(self.0) };
+    }
+}
+
+/// An owned `CFString` built from a Rust string, for use as a property key.
+struct CfString(CFStringRef);
+
+impl CfString {
+    fn new(s: &str) -> Self {
+        let c = CString::new(s).expect("CF key contains NUL");
+        // SAFETY: `c` is NUL-terminated and outlives the call; the returned
+        // reference is +1 and owned by the CfString.
+        CfString(unsafe {
+            CFStringCreateWithCString(kCFAllocatorDefault, c.as_ptr(), kCFStringEncodingUTF8)
+        })
+    }
+
+    fn as_ref(&self) -> CFStringRef {
+        self.0
+    }
+}
+
+impl Drop for CfString {
+    fn drop(&mut self) {
+        // `CFStringCreateWithCString` returns null on allocation failure, and
+        // `CFRelease(NULL)` traps.
+        if self.0.is_null() {
+            return;
+        }
+        // SAFETY: the reference is owned and released only here.
+        unsafe { CFRelease(self.0 as CFTypeRef) };
+    }
+}
+
+/// Convert a CF object to `String` if it is a `CFString`.
+unsafe fn cfstring_to_string(value: CFTypeRef) -> Option<String> {
+    if value.is_null() || CFGetTypeID(value) != CFStringGetTypeID() {
+        return None;
+    }
+    let s = value as CFStringRef;
+    // Fast path: CF may expose its internal buffer directly.
+    let ptr = CFStringGetCStringPtr(s, kCFStringEncodingUTF8);
+    if !ptr.is_null() {
+        return Some(CStr::from_ptr(ptr).to_string_lossy().into_owned());
+    }
+    let max = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
+    let mut buf = vec![0u8; max as usize];
+    if CFStringGetCString(
+        s,
+        buf.as_mut_ptr() as *mut c_char,
+        max,
+        kCFStringEncodingUTF8,
+    ) == 0
+    {
+        return None;
+    }
+    let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(nul);
+    String::from_utf8(buf).ok()
+}
+
+/// Convert a CF object to `i32` if it is a `CFNumber`.
+unsafe fn cfnumber_to_i32(value: CFTypeRef) -> Option<i32> {
+    if value.is_null() || CFGetTypeID(value) != CFNumberGetTypeID() {
+        return None;
+    }
+    let mut out: i32 = 0;
+    CFNumberGetValue(
+        value as CFNumberRef,
+        kCFNumberSInt32Type,
+        &mut out as *mut i32 as *mut c_void,
+    )
+    .then_some(out)
+}
+
+/// Fetch a device property. Per the CF "Get rule" the returned reference is
+/// not owned and must not be released.
+unsafe fn device_property(device: IOHIDDeviceRef, key: &str) -> CFTypeRef {
+    IOHIDDeviceGetProperty(device, CfString::new(key).as_ref())
+}
+
+unsafe fn string_property(device: IOHIDDeviceRef, key: &str) -> Option<String> {
+    cfstring_to_string(device_property(device, key))
+}
+
+unsafe fn i32_property(device: IOHIDDeviceRef, key: &str) -> Option<i32> {
+    cfnumber_to_i32(device_property(device, key))
+}
+
+/// `IORegistry` entry ID of the device's backing service.
+unsafe fn registry_entry_id(device: IOHIDDeviceRef) -> Option<u64> {
+    // IOHIDDeviceGetService does not transfer ownership; nothing to release.
+    let service = IOHIDDeviceGetService(device);
+    if service == 0 {
+        return None;
+    }
+    let mut entry_id = 0u64;
+    (IORegistryEntryGetRegistryEntryID(service, &mut entry_id) == IO_RETURN_SUCCESS)
+        .then_some(entry_id)
+}
+
+/// The USB `bInterfaceNumber` of a HID device, found by searching up the
+/// `IOService` plane to the owning `IOUSBHostInterface`. Returns `-1` for
+/// devices with no USB interface ancestor (Bluetooth, etc.).
+unsafe fn usb_interface_number(device: IOHIDDeviceRef) -> i32 {
+    let service = IOHIDDeviceGetService(device);
+    if service == 0 {
+        return -1;
+    }
+    // `kIOServicePlane` is the C string "IOService".
+    let plane = b"IOService\0";
+    // Unlike IOHIDDeviceGetProperty this follows the Create rule.
+    let value = CfRef::from_create(IORegistryEntrySearchCFProperty(
+        service,
+        plane.as_ptr() as *const c_char,
+        CfString::new("bInterfaceNumber").as_ref(),
+        kCFAllocatorDefault,
+        IO_REGISTRY_ITERATE_PARENTS_RECURSIVELY,
+    ));
+    value
+        .and_then(|v| cfnumber_to_i32(v.as_type_ref()))
+        .unwrap_or(-1)
+}
+
+/// Build the `DeviceInfo` entries for one `IOHIDDevice`: the primary usage pair
+/// first, then one entry per additional pair in `kIOHIDDeviceUsagePairsKey`,
+/// exactly like hidapi.
+unsafe fn device_infos(device: IOHIDDeviceRef) -> Vec<DeviceInfo> {
+    let info = DeviceInfo {
+        // Fall back to an empty path when the registry ID is
+        // unavailable.
+        path: registry_entry_id(device)
+            .map(format_dev_srvs_id)
+            .unwrap_or_default(),
+        vendor_id: i32_property(device, KEY_VENDOR_ID).unwrap_or(0) as u16,
+        product_id: i32_property(device, KEY_PRODUCT_ID).unwrap_or(0) as u16,
+        serial_number: string_property(device, KEY_SERIAL_NUMBER),
+        release_number: i32_property(device, KEY_VERSION_NUMBER).unwrap_or(0) as u16,
+        manufacturer_string: string_property(device, KEY_MANUFACTURER),
+        product_string: string_property(device, KEY_PRODUCT),
+        usage_page: i32_property(device, KEY_PRIMARY_USAGE_PAGE).unwrap_or(0) as u16,
+        usage: i32_property(device, KEY_PRIMARY_USAGE).unwrap_or(0) as u16,
+        // Found by walking up to the owning USB interface; -1 for non-USB
+        // transports.
+        interface_number: usb_interface_number(device),
+        bus_type: string_property(device, KEY_TRANSPORT)
+            .as_deref()
+            .map(bus_type_from_transport)
+            .unwrap_or(BusType::Unknown),
+    };
+
+    // The primary pair leads, then every other pair the device declares.
+    let mut usages = vec![(info.usage_page, info.usage)];
+
+    let pairs = device_property(device, KEY_DEVICE_USAGE_PAIRS);
+    if !pairs.is_null() && CFGetTypeID(pairs) == CFArrayGetTypeID() {
+        let pairs = pairs as CFArrayRef;
+        let page_key = CfString::new(KEY_DEVICE_USAGE_PAGE);
+        let usage_key = CfString::new(KEY_DEVICE_USAGE);
+        for i in 0..CFArrayGetCount(pairs) {
+            let dict = CFArrayGetValueAtIndex(pairs, i) as CFTypeRef;
+            if dict.is_null() || CFGetTypeID(dict) != CFDictionaryGetTypeID() {
+                continue;
+            }
+            let dict = dict as CFDictionaryRef;
+            let page = cfnumber_to_i32(CFDictionaryGetValue(
+                dict,
+                page_key.as_ref() as *const c_void,
+            ));
+            let usage = cfnumber_to_i32(CFDictionaryGetValue(
+                dict,
+                usage_key.as_ref() as *const c_void,
+            ));
+            let (Some(page), Some(usage)) = (page, usage) else {
+                continue;
+            };
+            let pair = (page as u16, usage as u16);
+            if !usages.contains(&pair) {
+                usages.push(pair);
+            }
+        }
+    }
+
+    info.per_usage(&usages)
+}
+
+// --- backend API -----------------------------------------------------------------
+
+/// The macOS `IOHIDManager` backend.
+pub struct MacApi {
+    /// Whether `open`/`open_path` seize the device
+    /// (`hid_darwin_set_open_exclusive`). Defaults to shared.
+    open_exclusive: AtomicBool,
+}
+
+// MacApi holds only an AtomicBool, so it is `Send + Sync` automatically; each
+// `enumerate` call creates and releases its own IOHIDManager.
+
+impl MacApi {
+    /// `hid_darwin_set_open_exclusive` equivalent.
+    pub fn set_open_exclusive(&self, exclusive: bool) {
+        self.open_exclusive.store(exclusive, Ordering::Relaxed);
+    }
+
+    /// `hid_darwin_get_open_exclusive` equivalent.
+    pub fn open_exclusive(&self) -> bool {
+        self.open_exclusive.load(Ordering::Relaxed)
+    }
+}
+
+impl HidBackend for MacApi {
+    type Device = MacDevice;
+
+    fn new() -> HidResult<Self> {
+        Ok(MacApi {
+            open_exclusive: AtomicBool::new(false),
+        })
+    }
+
+    fn enumerate(&self, vendor_id: u16, product_id: u16) -> HidResult<Vec<DeviceInfo>> {
+        let mut result = Vec::new();
+        // SAFETY: the copied set owns one reference to each IOHIDDeviceRef;
+        // the refs are only used before the set is released.
+        unsafe {
+            // A fresh manager per enumeration call. Reusing
+            // a long-lived manager returns a stale device set: devices that
+            // appear after it was created (e.g. a keyboard re-enumerating into
+            // its bootloader) never show up in `CopyDevices`.
+            let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOHID_MANAGER_OPTION_NONE);
+            if manager.is_null() {
+                return Err(HidError::Initialization {
+                    message: "IOHIDManagerCreate returned NULL".into(),
+                });
+            }
+            // NULL matching dictionary = match every HID device.
+            IOHIDManagerSetDeviceMatching(manager, std::ptr::null());
+            let set = IOHIDManagerCopyDevices(manager);
+            if set.is_null() {
+                // No HID devices present; report an empty enumeration.
+                CFRelease(manager as CFTypeRef);
+                return Ok(result);
+            }
+            let count = CFSetGetCount(set) as usize;
+            let mut devices: Vec<*const c_void> = vec![std::ptr::null(); count];
+            CFSetGetValues(set, devices.as_mut_ptr());
+            for device in devices {
+                if device.is_null() {
+                    continue;
+                }
+                result.extend(
+                    device_infos(device as IOHIDDeviceRef)
+                        .into_iter()
+                        .filter(|info| info.matches(vendor_id, product_id)),
+                );
+            }
+            CFRelease(set as CFTypeRef);
+            CFRelease(manager as CFTypeRef);
+        }
+        Ok(result)
+    }
+
+    fn open_path(&self, path: &str) -> HidResult<MacDevice> {
+        let entry_id = parse_dev_srvs_id(path).ok_or_else(|| HidError::InvalidData {
+            message: format!("not a macOS device path (expected \"DevSrvsID:<id>\"): {path}"),
+        })?;
+        let options = if self.open_exclusive() {
+            IOHID_OPTIONS_TYPE_SEIZE_DEVICE
+        } else {
+            IOHID_OPTIONS_TYPE_NONE
+        };
+        MacDevice::open(entry_id, options)
+    }
+}
+
+// --- device handle -----------------------------------------------------------------
+
+/// State shared between the device handle, the read thread, and the `IOKit`
+/// callbacks.
+#[derive(Default)]
+struct Shared {
+    /// Input reports plus the disconnect/shutdown flags and parked readers.
+    queue: ReportQueue,
+    /// Read-thread lifecycle, which the queue does not model.
+    thread: Mutex<ThreadState>,
+    /// Signals `ThreadState::ready` to [`MacDevice::open`] and
+    /// `ThreadState::closing` to the read thread. Input reports and
+    /// disconnects reach readers through the queue's wakers, never through
+    /// this.
+    thread_cond: Condvar,
+}
+
+#[derive(Default)]
+struct ThreadState {
+    /// `CFRunLoopRef` of the read thread (as usize), 0 until the thread is up.
+    run_loop: usize,
+    /// The read thread finished scheduling the device.
+    ready: bool,
+    /// `Drop` has made its last use of `run_loop`. The read thread waits for
+    /// this before exiting, because exiting frees the run loop.
+    closing: bool,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Shared {
+            queue: ReportQueue::new("device read thread is shut down"),
+            ..Default::default()
+        }
+    }
+
+    /// Lock the thread state, recovering from poisoning: neither field can be
+    /// left inconsistent by the two short critical sections that touch them.
+    fn lock_thread(&self) -> MutexGuard<'_, ThreadState> {
+        self.thread.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// `IOHIDReportCallback`: runs on the read thread's run loop; queues a copy
+/// of the report and wakes readers, dropping the oldest entry beyond the cap.
+unsafe extern "C" fn input_report_callback(
+    context: *mut c_void,
+    _result: IOReturn,
+    _sender: *mut c_void,
+    _report_type: IOHIDReportType,
+    _report_id: u32,
+    report: *mut u8,
+    report_length: CFIndex,
+) {
+    if report.is_null() || report_length <= 0 {
+        return;
+    }
+    // SAFETY: context is the Shared pointer registered in MacDevice::open and
+    // stays valid until the callback is unregistered (MacDevice::drop).
+    let shared = &*(context as *const Shared);
+    let data = std::slice::from_raw_parts(report, report_length as usize).to_vec();
+    shared.queue.push(data);
+}
+
+/// `IOHIDCallback` for device removal: flags the disconnect, wakes readers
+/// and stops the read thread's run loop.
+unsafe extern "C" fn removal_callback(
+    context: *mut c_void,
+    _result: IOReturn,
+    _sender: *mut c_void,
+) {
+    // SAFETY: see input_report_callback.
+    let shared = &*(context as *const Shared);
+    shared.queue.set_disconnected();
+    let thread = shared.lock_thread();
+    if thread.run_loop != 0 {
+        CFRunLoopStop(thread.run_loop as CFRunLoopRef);
+    }
+}
+
+/// `perform` for the stop source: runs on the read thread, inside the run it
+/// has to stop.
+extern "C" fn stop_perform(_info: *const c_void) {
+    // SAFETY: stops the calling thread's own run loop.
+    unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+}
+
+/// A CoreFoundation reference handed to the read thread.
+///
+/// `IOHIDDeviceRef` and `CFStringRef` are raw pointers, so they are not `Send`
+/// on their own. The device handle owns both and joins the thread in `Drop`
+/// before releasing either, so the thread never observes a dangling reference;
+/// this states that where the invariant lives instead of laundering the
+/// pointers through `usize`.
+#[derive(Clone, Copy)]
+struct SendRef<T>(*mut T);
+
+// SAFETY: see the type docs. The referenced objects outlive the thread, and
+// the IOKit calls the thread makes with them are thread-safe.
+unsafe impl<T> Send for SendRef<T> {}
+
+/// Read-thread body: schedules the device on this thread's run loop and pumps
+/// the private mode until shutdown or disconnection.
+fn read_thread(
+    device: SendRef<c_void>,
+    mode: SendRef<c_void>,
+    stop_source: SendRef<c_void>,
+    shared: Arc<Shared>,
+) {
+    let device: IOHIDDeviceRef = device.0;
+    let mode = mode.0 as CFStringRef;
+    let stop_source = stop_source.0 as CFRunLoopSourceRef;
+    // SAFETY: the device, mode and source refs outlive the thread (Drop joins it
+    // before releasing them); run loop calls target this thread's loop.
+    unsafe {
+        let run_loop = CFRunLoopGetCurrent();
+        IOHIDDeviceScheduleWithRunLoop(device, run_loop, mode);
+
+        // The stop source stays signalled until a run handles it, so a close
+        // that lands before `CFRunLoopRunInMode` is entered is not lost. A bare
+        // `CFRunLoopStop` there is, and the close would then block for the rest
+        // of the slice. The source also keeps `mode` non-empty: just after
+        // scheduling a freshly re-enumerated device its input source may not be
+        // attached yet, and an empty mode returns `Finished` at once, which
+        // would read as a disconnect.
+        CFRunLoopAddSource(run_loop, stop_source, mode);
+
+        {
+            let mut thread = shared.lock_thread();
+            thread.run_loop = run_loop as usize;
+            thread.ready = true;
+            shared.thread_cond.notify_all();
+        }
+        loop {
+            if shared.queue.is_shutdown() || shared.queue.is_disconnected() {
+                break;
+            }
+            // Pump the private mode in long slices; the loop is broken by
+            // CFRunLoopStop on close/removal (-> Stopped). The stop source
+            // above prevents a transiently-empty mode from returning Finished.
+            let code = CFRunLoopRunInMode(mode, 1000.0, 0);
+            if code == kCFRunLoopRunFinished || code == kCFRunLoopRunStopped {
+                if !shared.queue.is_shutdown() {
+                    // The run loop died without an orderly close: treat it as
+                    // a disconnect.
+                    shared.queue.set_disconnected();
+                }
+                break;
+            }
+        }
+
+        // Wake any pending read_async futures: the run loop may have died
+        // without the removal callback firing.
+        shared.queue.wake_parked();
+
+        // The run loop is freed when this thread exits, and `Drop` still
+        // unschedules from it and wakes it. Hold the thread until it is done.
+        let mut thread = shared.lock_thread();
+        while !thread.closing {
+            thread = shared
+                .thread_cond
+                .wait(thread)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(thread);
+
+        CFRunLoopRemoveSource(run_loop, stop_source, mode);
+    }
+}
+
+/// An open `IOHIDDevice`.
+pub struct MacDevice {
+    device: IOHIDDeviceRef,
+    /// Options the device was opened with; `IOHIDDeviceClose` wants them back.
+    open_options: IOOptionBits,
+    /// Private run loop mode (`HIDRA_%p`), so input reports are not
+    /// dispatched by unrelated default-mode run loop activity.
+    run_loop_mode: CFStringRef,
+    /// Signalled by `Drop` to stop the read thread's run loop.
+    stop_source: CFRunLoopSourceRef,
+    /// Buffer `IOKit` writes incoming reports into. Kept as a raw allocation
+    /// because `IOKit` holds the pointer while the callback is registered; it
+    /// is reboxed and freed in Drop after the read thread is joined.
+    input_buf: *mut u8,
+    input_buf_len: usize,
+    shared: Arc<Shared>,
+    read_thread: Option<thread::JoinHandle<()>>,
+}
+
+// SAFETY: `IOHIDDeviceRef` supports concurrent use for the calls made here,
+// SetReport/GetReport/GetProperty from user threads while the read thread
+// pumps the run loop. All mutable
+// Rust-side state (report queue, flags) is behind a Mutex; the input buffer
+// is only touched by IOKit on the read thread.
+unsafe impl Send for MacDevice {}
+// SAFETY: as above, `&MacDevice` exposes only the thread-safe IOKit calls and
+// mutex-guarded state, so sharing a reference across threads is sound.
+unsafe impl Sync for MacDevice {}
+
+impl MacDevice {
+    fn open(entry_id: u64, options: IOOptionBits) -> HidResult<Self> {
+        // SAFETY: each FFI call is checked before its result is used; on
+        // every error path all acquired references are released.
+        unsafe {
+            let matching = IORegistryEntryIDMatching(entry_id);
+            if matching.is_null() {
+                return Err(HidError::backend("IORegistryEntryIDMatching failed"));
+            }
+            // Consumes the matching dictionary reference.
+            let service = IOServiceGetMatchingService(IO_MASTER_PORT_DEFAULT, matching);
+            if service == 0 {
+                return Err(HidError::DeviceNotFound);
+            }
+            let device = IOHIDDeviceCreate(kCFAllocatorDefault, service);
+            IOObjectRelease(service);
+            if device.is_null() {
+                return Err(HidError::backend("IOHIDDeviceCreate failed"));
+            }
+            let ret = IOHIDDeviceOpen(device, options);
+            if ret != IO_RETURN_SUCCESS {
+                CFRelease(device as CFTypeRef);
+                return Err(HidError::OpenFailed {
+                    message: format!("IOHIDDeviceOpen failed: IOReturn 0x{:08x}", ret as u32),
+                });
+            }
+
+            let mut source_context = CFRunLoopSourceContext {
+                version: 0,
+                info: std::ptr::null_mut(),
+                retain: None,
+                release: None,
+                copyDescription: None,
+                equal: None,
+                hash: None,
+                schedule: None,
+                cancel: None,
+                perform: stop_perform,
+            };
+            let stop_source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &mut source_context);
+            if stop_source.is_null() {
+                IOHIDDeviceClose(device, options);
+                CFRelease(device as CFTypeRef);
+                return Err(HidError::backend("CFRunLoopSourceCreate failed"));
+            }
+
+            // Buffer for the input report callback, sized to the max input report.
+            let input_buf_len = i32_property(device, KEY_MAX_INPUT_REPORT_SIZE)
+                .filter(|&len| len > 0)
+                .unwrap_or(64) as usize;
+            let input_buf = Box::into_raw(vec![0u8; input_buf_len].into_boxed_slice()) as *mut u8;
+
+            // Private per-device run loop mode (`HIDRA_%p`); any unique name works.
+            let mode_name =
+                CString::new(format!("HIDRA_{device:p}")).expect("no NUL in pointer format");
+            let run_loop_mode = CFStringCreateWithCString(
+                kCFAllocatorDefault,
+                mode_name.as_ptr(),
+                kCFStringEncodingUTF8,
+            );
+
+            let shared = Arc::new(Shared::new());
+            // Valid for the callbacks' whole lifetime: Drop unregisters them
+            // before `shared` is dropped.
+            let context = Arc::as_ptr(&shared) as *mut c_void;
+            IOHIDDeviceRegisterInputReportCallback(
+                device,
+                input_buf,
+                input_buf_len as CFIndex,
+                Some(input_report_callback),
+                context,
+            );
+            IOHIDDeviceRegisterRemovalCallback(device, Some(removal_callback), context);
+
+            let thread = thread::Builder::new().name("hidra-hid-read".into()).spawn({
+                let shared = Arc::clone(&shared);
+                let device = SendRef(device);
+                let mode = SendRef(run_loop_mode as *mut c_void);
+                let stop_source = SendRef(stop_source as *mut c_void);
+                move || read_thread(device, mode, stop_source, shared)
+            });
+            let thread = match thread {
+                Ok(thread) => thread,
+                Err(err) => {
+                    IOHIDDeviceRegisterInputReportCallback(
+                        device,
+                        input_buf,
+                        input_buf_len as CFIndex,
+                        None,
+                        context,
+                    );
+                    IOHIDDeviceRegisterRemovalCallback(device, None, context);
+                    IOHIDDeviceClose(device, options);
+                    CFRelease(device as CFTypeRef);
+                    CFRelease(run_loop_mode as CFTypeRef);
+                    CFRelease(stop_source as CFTypeRef);
+                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                        input_buf,
+                        input_buf_len,
+                    )));
+                    return Err(HidError::io("spawning HID read thread", err));
+                }
+            };
+
+            // Wait for the read thread to schedule the device (startup
+            // barrier).
+            {
+                let mut thread = shared.lock_thread();
+                while !thread.ready {
+                    thread = shared
+                        .thread_cond
+                        .wait(thread)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+
+            Ok(MacDevice {
+                device,
+                open_options: options,
+                run_loop_mode,
+                stop_source,
+                input_buf,
+                input_buf_len,
+                shared,
+                read_thread: Some(thread),
+            })
+        }
+    }
+
+    fn disconnected(&self) -> bool {
+        self.shared.queue.is_disconnected()
+    }
+
+    /// Common implementation of `write` and `send_feature_report`:
+    /// `data[0]` is the report ID and is not sent
+    /// as payload when 0, but still counts toward the returned length.
+    fn set_report(&self, report_type: IOHIDReportType, data: &[u8]) -> HidResult<usize> {
+        if data.is_empty() {
+            return Err(HidError::InvalidData {
+                message: "report data must contain a report ID byte".into(),
+            });
+        }
+        if self.disconnected() {
+            return Err(HidError::Disconnected);
+        }
+        let report_id = data[0];
+        let payload = payload_after_report_id(data);
+        // SAFETY: payload outlives the synchronous call.
+        let ret = unsafe {
+            IOHIDDeviceSetReport(
+                self.device,
+                report_type,
+                report_id as CFIndex,
+                payload.as_ptr(),
+                payload.len() as CFIndex,
+            )
+        };
+        if ret != IO_RETURN_SUCCESS {
+            return Err(HidError::backend(format!(
+                "IOHIDDeviceSetReport failed: IOReturn 0x{:08x}",
+                ret as u32
+            )));
+        }
+        Ok(data.len())
+    }
+
+    /// Common implementation of `get_feature_report` and `get_input_report`:
+    /// `buf[0]` holds the report ID; for ID 0 the
+    /// report body is read after it and the ID byte counts toward the length.
+    fn get_report(&self, report_type: IOHIDReportType, buf: &mut [u8]) -> HidResult<usize> {
+        if buf.is_empty() {
+            return Err(HidError::InvalidData {
+                message: "buffer must contain a report ID byte".into(),
+            });
+        }
+        if self.disconnected() {
+            return Err(HidError::Disconnected);
+        }
+        let report_id = buf[0];
+        let body = if report_id == 0 {
+            &mut buf[1..]
+        } else {
+            &mut *buf
+        };
+        let mut len = body.len() as CFIndex;
+        // SAFETY: body outlives the synchronous call; len is in/out.
+        let ret = unsafe {
+            IOHIDDeviceGetReport(
+                self.device,
+                report_type,
+                report_id as CFIndex,
+                body.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if ret != IO_RETURN_SUCCESS {
+            return Err(HidError::backend(format!(
+                "IOHIDDeviceGetReport failed: IOReturn 0x{:08x}",
+                ret as u32
+            )));
+        }
+        let mut returned = len as usize;
+        if report_id == 0 {
+            returned += 1; // the untouched ID byte in buf[0]
+        }
+        Ok(returned)
+    }
+}
+
+impl HidDeviceBackend for MacDevice {
+    type Read<'a> = ReadAsync<'a>;
+
+    fn write(&self, data: &[u8]) -> HidResult<usize> {
+        self.set_report(IOHID_REPORT_TYPE_OUTPUT, data)
+    }
+
+    /// Wake-ups come from the `IOKit` callbacks on the read thread (raw
+    /// [`Waker`]s, no executor assumed).
+    fn read_async<'a>(&'a self, buf: &'a mut [u8]) -> ReadAsync<'a> {
+        ReadAsync { dev: self, buf }
+    }
+
+    fn send_feature_report(&self, data: &[u8]) -> HidResult<()> {
+        self.set_report(IOHID_REPORT_TYPE_FEATURE, data).map(|_| ())
+    }
+
+    fn get_feature_report(&self, buf: &mut [u8]) -> HidResult<usize> {
+        self.get_report(IOHID_REPORT_TYPE_FEATURE, buf)
+    }
+
+    fn get_input_report(&self, buf: &mut [u8]) -> HidResult<usize> {
+        self.get_report(IOHID_REPORT_TYPE_INPUT, buf)
+    }
+
+    fn get_manufacturer_string(&self) -> HidResult<Option<String>> {
+        // SAFETY: self.device is open for the lifetime of self.
+        Ok(unsafe { string_property(self.device, KEY_MANUFACTURER) })
+    }
+
+    fn get_product_string(&self) -> HidResult<Option<String>> {
+        // SAFETY: self.device is open for the lifetime of self.
+        Ok(unsafe { string_property(self.device, KEY_PRODUCT) })
+    }
+
+    fn get_serial_number_string(&self) -> HidResult<Option<String>> {
+        // SAFETY: self.device is open for the lifetime of self.
+        Ok(unsafe { string_property(self.device, KEY_SERIAL_NUMBER) })
+    }
+
+    fn get_indexed_string(&self, _index: u32) -> HidResult<Option<String>> {
+        // On macOS, USB string descriptor tables are
+        // not reachable through IOHIDDevice. The `nusb` feature backend
+        // supports it.
+        Err(HidError::Unsupported {
+            message: "indexed strings are not available via IOHIDDevice; use the usb backend"
+                .into(),
+        })
+    }
+
+    fn get_report_descriptor(&self, buf: &mut [u8]) -> HidResult<usize> {
+        // SAFETY: the property reference follows the Get rule (not owned) and
+        // its bytes are copied out before any other CF call.
+        unsafe {
+            let value = device_property(self.device, KEY_REPORT_DESCRIPTOR);
+            if value.is_null() || CFGetTypeID(value) != CFDataGetTypeID() {
+                return Err(HidError::backend(
+                    "failed to read the ReportDescriptor property",
+                ));
+            }
+            let data = value as CFDataRef;
+            let len = (CFDataGetLength(data) as usize).min(buf.len());
+            std::ptr::copy_nonoverlapping(CFDataGetBytePtr(data), buf.as_mut_ptr(), len);
+            Ok(len)
+        }
+    }
+
+    fn get_device_info(&self) -> HidResult<DeviceInfo> {
+        // SAFETY: self.device is open for the lifetime of self.
+        let mut infos = unsafe { device_infos(self.device) };
+        // device_infos always yields the primary-usage entry first, which is
+        // what an open handle should return.
+        Ok(infos.remove(0))
+    }
+}
+
+impl Drop for MacDevice {
+    fn drop(&mut self) {
+        // SAFETY: the close teardown order matters. The callbacks
+        // are unregistered before `shared` (their context) can go away, the
+        // read thread is joined before the device/mode refs are released, and
+        // the input buffer is freed only after IOKit can no longer write it.
+        unsafe {
+            // `open` returned only once the thread had published its run loop,
+            // and the thread stays alive until `closing` is set below, so this
+            // pointer is valid even if the device goes away meanwhile.
+            let run_loop = self.shared.lock_thread().run_loop as CFRunLoopRef;
+            let context = Arc::as_ptr(&self.shared) as *mut c_void;
+            // Disconnect the callbacks and move the device off the read
+            // thread's run loop. Like hidapi since macOS 10.10, do this and the
+            // close below for an unplugged device too: IOKit can crash later if
+            // `IOHIDDeviceClose` is skipped.
+            IOHIDDeviceRegisterInputReportCallback(
+                self.device,
+                self.input_buf,
+                self.input_buf_len as CFIndex,
+                None,
+                context,
+            );
+            IOHIDDeviceRegisterRemovalCallback(self.device, None, context);
+            IOHIDDeviceUnscheduleFromRunLoop(self.device, run_loop, self.run_loop_mode);
+            IOHIDDeviceScheduleWithRunLoop(self.device, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+
+            self.shared.queue.set_shutdown();
+            CFRunLoopSourceSignal(self.stop_source);
+            CFRunLoopWakeUp(run_loop);
+            self.shared.lock_thread().closing = true;
+            self.shared.thread_cond.notify_all();
+            if let Some(thread) = self.read_thread.take() {
+                let _ = thread.join();
+            }
+
+            IOHIDDeviceClose(self.device, self.open_options);
+            CFRelease(self.device as CFTypeRef);
+            CFRelease(self.stop_source as CFTypeRef);
+            CFRelease(self.run_loop_mode as CFTypeRef);
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                self.input_buf,
+                self.input_buf_len,
+            )));
+        }
+    }
+}
+
+/// Future returned by [`MacDevice::read_async`].
+///
+/// Cancel-safe: a report is only popped from the queue inside `poll`, so
+/// dropping the future before completion loses nothing, the report stays
+/// queued for the next read. A waker left behind by a dropped future causes
+/// at most one spurious wake-up; the queue drains its whole waker list on
+/// every wake, so stale entries never accumulate.
+/// The future [`MacDevice::read_async`] returns.
+pub struct ReadAsync<'a> {
+    dev: &'a MacDevice,
+    buf: &'a mut [u8],
+}
+
+impl std::future::Future for ReadAsync<'_> {
+    type Output = HidResult<usize>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        this.dev.shared.queue.poll_read(this.buf, cx)
+    }
+}
+
+impl core::fmt::Debug for MacApi {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MacApi").finish_non_exhaustive()
+    }
+}
+
+impl core::fmt::Debug for MacDevice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MacDevice").finish_non_exhaustive()
+    }
+}
+
+impl core::fmt::Debug for ReadAsync<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReadAsync").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dev_srvs_id_paths() {
+        assert_eq!(parse_dev_srvs_id("DevSrvsID:4295123456"), Some(4295123456));
+        assert_eq!(parse_dev_srvs_id("DevSrvsID:0"), Some(0));
+        assert_eq!(parse_dev_srvs_id("DevSrvsID:"), None);
+        assert_eq!(parse_dev_srvs_id("DevSrvsID:abc"), None);
+        assert_eq!(parse_dev_srvs_id("DevSrvsID:-3"), None);
+        assert_eq!(parse_dev_srvs_id("/dev/hidraw0"), None);
+        assert_eq!(parse_dev_srvs_id(""), None);
+    }
+
+    #[test]
+    fn formats_and_reparses_paths() {
+        assert_eq!(format_dev_srvs_id(42), "DevSrvsID:42");
+        // The largest registry entry ID a u64 can hold (20 digits).
+        let path = format_dev_srvs_id(u64::MAX);
+        assert_eq!(path, "DevSrvsID:18446744073709551615");
+        assert_eq!(parse_dev_srvs_id(&path), Some(u64::MAX));
+    }
+
+    #[test]
+    fn maps_transport_strings() {
+        assert_eq!(bus_type_from_transport("USB"), BusType::Usb);
+        assert_eq!(bus_type_from_transport("Bluetooth"), BusType::Bluetooth);
+        assert_eq!(
+            bus_type_from_transport("BluetoothLowEnergy"),
+            BusType::Bluetooth
+        );
+        assert_eq!(
+            bus_type_from_transport("Bluetooth Low Energy"),
+            BusType::Bluetooth
+        );
+        assert_eq!(bus_type_from_transport("I2C"), BusType::I2c);
+        assert_eq!(bus_type_from_transport("SPI"), BusType::Spi);
+        assert_eq!(bus_type_from_transport("AirPlay"), BusType::Unknown);
+        assert_eq!(bus_type_from_transport(""), BusType::Unknown);
+    }
+}

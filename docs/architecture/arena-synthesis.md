@@ -2,7 +2,7 @@
 
 Date: 2026-08-22
 
-Parity target: OpenRGB commit `8121ee29f46d58f90a56348eb5bf7a64f52f923b`.
+Parity target: OpenRGB commit `68d357ca6d6ba8c088170236ca9dfc53f3c5a045`.
 
 ## Decision
 
@@ -95,7 +95,7 @@ The implementation must prove the selected contracts before breadth work:
 2. controller incarnation, actor sequencing, coalescing, and barriers;
 3. callback/event delivery outside locks and explicit resynchronization;
 4. ordered, idempotent unplug and root shutdown;
-5. inventory/catalog audits against 197 families and 224 detector source files;
-6. exact 65-byte Haste 2 buffer goldens, native report-ID completion semantics,
+5. inventory/catalog audits against 205 families and 249 detector source files;
+6. exact 64-byte Haste 2 buffer goldens including the report ID, completion checks,
    and a no-write discovery audit;
 7. an explicit, reversible live lighting test only after fake-transport proof.

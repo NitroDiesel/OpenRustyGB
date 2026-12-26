@@ -1,0 +1,9 @@
+[package]
+name = "openrustygb-driver-fnatic-streak"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openrustygb-domain = { path = "../../openrustygb-domain" }
+openrustygb-driver-api = { path = "../../openrustygb-driver-api" }

@@ -1,0 +1,10 @@
+[package]
+name = "openrustygb-driver-cherry-keyboard"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+openrustygb-domain = { path = "../../openrustygb-domain" }
+openrustygb-driver-api = { path = "../../openrustygb-driver-api" }

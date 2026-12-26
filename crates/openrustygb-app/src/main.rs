@@ -1,16 +1,60 @@
 #![forbid(unsafe_code)]
 
+mod december_audio;
+mod december_input;
+mod december_linux;
+mod december_msi;
+mod desktop;
+mod effects;
+mod profiles;
+mod sdk_server;
+
 use std::env;
 use std::error::Error;
 use std::fmt;
+use std::io;
+use std::net::{IpAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use openrustygb_domain::{ControllerId, ControllerRef, Incarnation, Rgb8};
+use openrustygb_domain::{ControllerId, ControllerRef, Incarnation, Lighting, ModeColorMode, Rgb8};
+use openrustygb_driver_a4tech_bloody::{
+    B820RDirectTransaction as BloodyB820RDirectTransaction, BloodyDevice,
+    ControlTransaction as BloodyControlTransaction, MODELS as BLOODY_MODELS,
+    MouseDirectTransaction as BloodyMouseDirectTransaction, REPORT_LEN as BLOODY_REPORT_LEN,
+    match_model as match_bloody,
+};
 use openrustygb_driver_acer_nitro_hid::{
     AcerDevice, AcerMode, Direction as AcerDirection, FEATURE_REPORT_LEN as ACER_REPORT_LEN,
     InvalidSettings as AcerInvalidSettings, MATCH as ACER_MATCH,
     ModeTransaction as AcerTransaction, matches as matches_acer,
+};
+use openrustygb_driver_alienware::{
+    ControllerState as AlienwareState, DETECTOR_NAME as ALIENWARE_NAME,
+    HIDAPI_REPORT_SIZE as ALIENWARE_REPORT_LEN, MATCHES as ALIENWARE_MATCHES,
+    matches as matches_alienware, read_identity as read_alienware_identity,
+    update_mode as apply_alienware_mode,
+};
+use openrustygb_driver_alienware_keyboard::{
+    REPORT_LEN as ALIENWARE_KEYBOARD_REPORT_LEN, apply_direct as apply_alienware_keyboard_direct,
+    match_model as match_alienware_keyboard, matches as matches_alienware_keyboard,
+};
+use openrustygb_driver_alienware_monitor::{
+    AW3225_REPORT_LEN, AW3225QF_MATCH, AW3423_INIT_REPORT_LEN, AW3423_REPORT_LEN, AW3423DWF_MATCH,
+    DirectTargets as AlienwareMonitorTargets, GetInputReport,
+    match_model as match_alienware_monitor, send_aw3225qf_direct, send_aw3225qf_init,
+    send_aw3423_direct,
+};
+use openrustygb_driver_ambx::{
+    LED_COUNT as AMBX_LED_COUNT, PRODUCT_ID as AMBX_PID, VENDOR_ID as AMBX_VID,
+    apply_colors as apply_ambx,
+};
+use openrustygb_driver_amd_wraith_prism::{
+    Effect as AmdWraithEffect, EffectColors as AmdWraithEffectColors, MATCH as AMD_WRAITH_MATCH,
+    Mode as AmdWraithMode, REPORT_LEN as AMD_WRAITH_REPORT_LEN,
+    apply_direct as apply_amd_wraith_direct, firmware as amd_wraith_firmware,
+    matches as matches_amd_wraith,
 };
 use openrustygb_driver_anne_pro_2::{
     DirectColorTransaction as AnnePro2ColorTransaction,
@@ -34,10 +78,67 @@ use openrustygb_driver_aoc_keyboard::{
     ModeTransaction as AocKeyboardModeTransaction,
     OUTPUT_REPORT_LEN as AOC_KEYBOARD_OUTPUT_REPORT_LEN, match_model as match_aoc_keyboard,
 };
-use openrustygb_driver_api::{ExactWriteError, PrefixTooLong};
+use openrustygb_driver_api::{
+    ExactWriteError, FeatureWriter, HidDeviceMatch, HidEndpointInfo, InputReader, OutputReport,
+    OutputWriter, PrefixTooLong, SerialIo, send_feature, write_exact,
+};
+use openrustygb_driver_arctic_rgb_controller::{
+    ArcticError, BAUD_RATE as ARCTIC_BAUD_RATE, CHANNEL_COUNT as ARCTIC_CHANNEL_COUNT,
+    USB_PRODUCT_ID as ARCTIC_PID, USB_VENDOR_ID as ARCTIC_VID, apply_colors as apply_arctic_colors,
+    identify as identify_arctic, rgb_request as arctic_rgb_request,
+};
 use openrustygb_driver_areson_mice::{
     AresonMode, FEATURE_REPORT_LEN as ARESON_REPORT_LEN, InvalidSettings as AresonInvalidSettings,
     ModeTransaction as AresonModeTransaction, match_model as match_areson,
+};
+use openrustygb_driver_asrock_polychrome_usb::{
+    MODE_BREATHING as ASROCK_POLY_MODE_BREATHING, MODE_CRAM as ASROCK_POLY_MODE_CRAM,
+    MODE_DIRECT as ASROCK_POLY_MODE_DIRECT, MODE_NEON as ASROCK_POLY_MODE_NEON,
+    MODE_OFF as ASROCK_POLY_MODE_OFF, MODE_RAINBOW as ASROCK_POLY_MODE_RAINBOW,
+    MODE_RANDOM as ASROCK_POLY_MODE_RANDOM, MODE_SCAN as ASROCK_POLY_MODE_SCAN,
+    MODE_SPECTRUM_CYCLE as ASROCK_POLY_MODE_SPECTRUM, MODE_SPRING as ASROCK_POLY_MODE_SPRING,
+    MODE_STACK as ASROCK_POLY_MODE_STACK, MODE_STATIC as ASROCK_POLY_MODE_STATIC,
+    MODE_STROBE as ASROCK_POLY_MODE_STROBE, MODE_WATER as ASROCK_POLY_MODE_WATER,
+    MODE_WAVE as ASROCK_POLY_MODE_WAVE, Model as AsrockPolychromeModel,
+    OUTPUT_REPORT_LEN as ASROCK_POLY_REPORT_LEN, SPEED_DEFAULT as ASROCK_POLY_SPEED_DEFAULT,
+    apply_direct as apply_asrock_poly_direct, apply_report as apply_asrock_poly_report,
+    direct_reports as asrock_poly_direct_reports, discover as discover_asrock_poly,
+    effective_rg_swap_mask as asrock_poly_rg_mask, match_model as match_asrock_poly,
+    rg_swap_report as asrock_poly_rg_report, zone_report as asrock_poly_zone_report,
+    zone_size_report as asrock_poly_zone_size_report,
+};
+use openrustygb_driver_asrock_smbus::{
+    ASROCK_SUBVENDOR, BoardKind as AsrockBoard, GPU_ADDRESS as ASROCK_GPU_ADDRESS,
+    GpuChannel as AsrockGpuChannel, MOTHERBOARD_ADDRESS as ASROCK_MOTHERBOARD_ADDRESS, asr_update,
+    gpu_channel_name, gpu_colors, match_gpu as match_asrock_gpu, mobo_smbus, mode_value,
+    v1_argb_config, v1_update, v2_update,
+};
+use openrustygb_driver_asus_aura_core::{
+    CORE_MATCHES as AURA_CORE_MATCHES, DirectDevice as AuraCoreDirect,
+    LAPTOP_MATCHES as AURA_CORE_LAPTOP_MATCHES, MAX_REPORT_LEN as AURA_CORE_REPORT_LEN,
+    Model as AuraCoreModel, apply_direct as apply_aura_core_direct, match_model as match_aura_core,
+    matches as matches_aura_core,
+};
+use openrustygb_driver_asus_aura_gpu::{
+    AuraMode as AsusAuraGpuMode, Detector as AsusAuraGpuDetector, PciIds as AsusAuraGpuPciIds,
+    color_updates as asus_aura_gpu_colors, matching_detectors as match_asus_aura_gpu,
+    save_write as asus_aura_gpu_save,
+};
+use openrustygb_driver_asus_aura_usb::{
+    Kind as AuraUsbKind, MouseMode as AuraMouseMode, ally_leds, direct_packets as aura_direct,
+    headset_direct as aura_headset, keyboard_frames as aura_keyboard, mainboard_color,
+    mainboard_effect, match_detector as match_aura_usb, monitor_led, mouse_mode as aura_mouse_mode,
+    mouse_save as aura_mouse_save, mousemat_direct as aura_mousemat, spatha_direct, strix_direct,
+    tuf_leds, tuf_per_led,
+};
+use openrustygb_driver_asus_legacy_usb::{
+    AsusLegacyDevice, CERBERUS_LED_COUNT as ASUS_CERBERUS_LED_COUNT,
+    CERBERUS_REPORT_LEN as ASUS_CERBERUS_REPORT_LEN, CerberusCustomColors,
+    CerberusDirection as AsusCerberusDirection, CerberusInitialization,
+    CerberusMode as AsusCerberusMode, CerberusModeTransaction,
+    SAGARIS_REPORT_LEN as ASUS_SAGARIS_REPORT_LEN, STRIX_REPORT_LEN as ASUS_STRIX_REPORT_LEN,
+    SagarisMode as AsusSagarisMode, SagarisModeTransaction, StrixMode as AsusStrixMode,
+    StrixModeTransaction, match_device as match_asus_legacy,
 };
 use openrustygb_driver_asus_monitor::{
     DirectColorTransaction as AsusMonitorColorTransaction,
@@ -45,51 +146,348 @@ use openrustygb_driver_asus_monitor::{
     LedCountQuery as AsusMonitorLedCountQuery, REPORT_LEN as ASUS_MONITOR_REPORT_LEN,
     match_model as match_asus_monitor,
 };
+use openrustygb_driver_asus_tuf_laptop::{
+    FAN_NORMAL as TUF_FAN_NORMAL, FAN_SILENT as TUF_FAN_SILENT, FAN_TURBO as TUF_FAN_TURBO,
+    FLAG_SPEED as TUF_FLAG_SPEED, LINUX_DIRECT as TUF_LINUX_DIRECT,
+    LINUX_MODE_PATH as TUF_LINUX_MODE_PATH, LinuxRequest as TufLinuxRequest,
+    POWER_AWAKE as TUF_POWER_AWAKE, POWER_BOOT as TUF_POWER_BOOT, POWER_SAVE as TUF_POWER_SAVE,
+    POWER_SHUTDOWN as TUF_POWER_SHUTDOWN, POWER_SLEEP as TUF_POWER_SLEEP,
+    linux_mode as tuf_linux_mode, linux_update as tuf_linux_update, wmi_fan_ioctl as tuf_fan,
+    wmi_mode as tuf_wmi_mode, wmi_power_ioctl as tuf_power, wmi_save_mode as tuf_wmi_save,
+    wmi_update_leds as tuf_wmi_leds, wmi_update_mode as tuf_wmi_mode_update,
+};
+use openrustygb_driver_blinkytape::{
+    BAUD_RATE as BLINKYTAPE_BAUD_RATE, USB_PRODUCT_ID as BLINKYTAPE_PID,
+    USB_VENDOR_ID as BLINKYTAPE_VID, apply_colors as apply_blinkytape_colors,
+    frame as blinkytape_frame,
+};
+use openrustygb_driver_cherry_keyboard::{
+    CherryMode, LED_COUNT as CHERRY_LED_COUNT, ModeSettings as CherryModeSettings,
+    REPORT_LEN as CHERRY_REPORT_LEN, apply_colors as apply_cherry_colors,
+    apply_mode as apply_cherry_mode, match_model as match_cherry, matcher as cherry_matcher,
+    supports_mode as cherry_supports_mode,
+};
+use openrustygb_driver_clevo_keyboard::{
+    KeyboardKind as ClevoKind, MATCH_829X as CLEVO_829X_MATCH, MATCH_8291 as CLEVO_8291_MATCH,
+    REPORT_829X_LEN as CLEVO_829X_REPORT_LEN, ROW_8291_LEN as CLEVO_8291_OUTPUT_LEN,
+    apply_direct_829x as apply_clevo_829x, direct_8291_from_leds, match_kind as match_clevo_kind,
+};
 use openrustygb_driver_clevo_lightbar::{
     ClevoMode, FEATURE_REPORT_LEN as CLEVO_REPORT_LEN, InvalidSettings as ClevoInvalidSettings,
     MATCH as CLEVO_MATCH, ModeTransaction as ClevoModeTransaction,
     firmware_version as clevo_firmware_version, matches as matches_clevo,
+};
+use openrustygb_driver_colorful_gpu::{
+    I2C_ADDRESS as COLORFUL_I2C_ADDRESS, LED_COUNT as COLORFUL_LED_COUNT, PciIds as ColorfulPciIds,
+    direct_v1 as colorful_direct_v1, direct_v2 as colorful_direct_v2,
+    match_detector as match_colorful, uses_v2 as colorful_uses_v2,
+};
+use openrustygb_driver_colorful_turing_gpu::{
+    I2C_ADDRESS as COLORFUL_TURING_ADDRESS, PciIds as ColorfulTuringPciIds,
+    breathing_packet as colorful_turing_breath, direct_packet as colorful_turing_direct,
+    match_detector as match_colorful_turing, off_packet as colorful_turing_off,
+    rainbow_packet as colorful_turing_rainbow, state_display_packet as colorful_turing_display,
+};
+use openrustygb_driver_cooler_master::{
+    DirectRequest as CoolerMasterRequest, GPU_DIRECT_BRIGHTNESS, Kind as CoolerMasterKind,
+    REPORT_LEN as COOLER_MASTER_REPORT_LEN, apply_direct as apply_cooler_master,
+    match_detector as match_cooler_master, matches as matches_cooler_master,
+};
+use openrustygb_driver_corsair_commander_core::{
+    MATCHES as COMMANDER_CORE_MATCHES, PACKET_SIZE_V1 as COMMANDER_CORE_OPEN_LEN, PacketLayout,
+    apply_direct as apply_commander_core, device_name as commander_core_name,
+    matches as matches_commander_core, packet_layout_after_firmware, packet_layout_for_pid,
+    query_firmware as query_commander_firmware, read_led_counts as read_commander_led_counts,
+    set_fan_mode as set_commander_fan_mode,
+};
+use openrustygb_driver_corsair_dram::{
+    COLOR_RANDOM as CORSAIR_COLOR_RANDOM, MODE_DIRECT as CORSAIR_MODE_DIRECT,
+    ModeUpdate as CorsairModeUpdate, direct_colors as corsair_direct_colors,
+    direction_from_token as corsair_direction, dram_smbus as corsair_dram_pci,
+    effect_colors as corsair_effect_colors, mode_from_token as corsair_mode,
+    update_mode as corsair_update_mode,
+};
+use openrustygb_driver_corsair_hydro::{
+    apply_direct as apply_hydro, device_name as hydro_name, matches_ids as matches_hydro,
+};
+use openrustygb_driver_corsair_hydro_platinum::{
+    REPORT_LEN as CORSAIR_HYDRO_PLATINUM_REPORT_LEN, State as CorsairHydroPlatinumState,
+    apply_colors as apply_corsair_hydro_platinum, initialize as initialize_corsair_hydro_platinum,
+    match_model as match_corsair_hydro_platinum, matcher as corsair_hydro_platinum_matcher,
+};
+use openrustygb_driver_corsair_hydro2::{
+    PRODUCT_ID as HYDRO2_PID, VENDOR_ID as HYDRO2_VID, apply_color as apply_hydro2,
+};
+use openrustygb_driver_corsair_icue_link::{
+    MATCH as ICUE_LINK_MATCH, MODE_DIRECT as ICUE_LINK_DIRECT, WRITE_LEN as ICUE_LINK_WRITE_LEN,
+    apply_direct as apply_icue_link, initialize as initialize_icue_link,
+    matches as matches_icue_link,
+};
+use openrustygb_driver_corsair_lighting_node::{
+    MATCHES as LIGHTING_NODE_MATCHES, WRITE_PACKET_SIZE as LIGHTING_NODE_WRITE_LEN,
+    apply_direct as apply_lighting_node, device_name as lighting_node_name,
+    matches as matches_lighting_node,
+};
+use openrustygb_driver_corsair_peripheral::{
+    K65_MINI_REPORT_LEN as CORSAIR_V1_K65_MINI_REPORT_LEN, Kind as CorsairV1Kind,
+    REPORT_LEN as CORSAIR_V1_REPORT_LEN, apply_direct as apply_corsair_v1,
+    apply_k65_mini as apply_corsair_v1_k65_mini, match_model as match_corsair_v1,
+    matches as matches_corsair_v1,
+};
+use openrustygb_driver_corsair_peripheral_v2::{
+    DirectParams as CorsairV2DirectParams, WRITE_SIZE as CORSAIR_V2_REPORT_LEN,
+    apply_direct as apply_corsair_v2, link_from_reported_pid as corsair_v2_link,
+    match_model as match_corsair_v2, matches as matches_corsair_v2,
+};
+use openrustygb_driver_corsair_vengeance::{
+    DETECTOR_NAME as VENGEANCE_DETECTOR, JEDEC_CORSAIR as VENGEANCE_JEDEC,
+    LED_COUNT as VENGEANCE_LED_COUNT, SPD_DDR4 as VENGEANCE_SPD_DDR4,
+    color_commands as vengeance_color_commands,
+};
+use openrustygb_driver_cougar::{
+    CougarDevice, KEYBOARD_LED_COUNT as COUGAR_KEYBOARD_LED_COUNT,
+    KEYBOARD_MATCH as COUGAR_KEYBOARD_MATCH, KEYBOARD_REPORT_LEN as COUGAR_KEYBOARD_REPORT_LEN,
+    KeyboardDirectTransaction as CougarKeyboardDirectTransaction,
+    KeyboardDirection as CougarKeyboardDirection, KeyboardMode as CougarKeyboardMode,
+    KeyboardModeTransaction as CougarKeyboardModeTransaction,
+    KeyboardSaveTransaction as CougarKeyboardSaveTransaction,
+    REVENGER_MATCH as COUGAR_REVENGER_MATCH, REVENGER_REPORT_LEN as COUGAR_REVENGER_REPORT_LEN,
+    RevengerDirectTransaction as CougarRevengerDirectTransaction,
+    RevengerInitialization as CougarRevengerInitialization, RevengerMode as CougarRevengerMode,
+    RevengerModeTransaction as CougarRevengerModeTransaction,
+    RevengerOffTransaction as CougarRevengerOffTransaction, match_device as match_cougar,
+};
+use openrustygb_driver_creative_xg6::{
+    AE5_PCI_DEVICE_ID, AE5_PCI_VENDOR_ID, MATCH as XG6_MATCH, REPORT_LEN as XG6_REPORT_LEN,
+    ae5_direct_packets, apply_color as apply_xg6, matches as matches_xg6,
+};
+use openrustygb_driver_crucial::{
+    dram_smbus as crucial_dram, led_update as crucial_led_update,
+    mode_from_name as crucial_mode_name, mode_update as crucial_mode_update,
+    parse_address as parse_crucial_address,
+};
+use openrustygb_driver_cryorig_h7_quad_lumi::{
+    CryorigMode, DirectTransaction as CryorigDirectTransaction, Direction as CryorigDirection,
+    EffectTransaction as CryorigEffectTransaction, FirmwareQuery as CryorigFirmwareQuery,
+    InvalidSettings as CryorigInvalidSettings, MATCH as CRYORIG_MATCH,
+    REPORT_LEN as CRYORIG_REPORT_LEN, matches as matches_cryorig,
 };
 use openrustygb_driver_dark_project_kd3b_v2::{
     InvalidColorCount as DarkProjectInvalidColorCount, LED_COUNT as DARK_PROJECT_LED_COUNT,
     MATCH as DARK_PROJECT_MATCH, OUTPUT_REPORT_LEN as DARK_PROJECT_REPORT_LEN,
     PerLedColorTransaction as DarkProjectColorTransaction, matches as matches_dark_project,
 };
+use openrustygb_driver_das_keyboard::{
+    ColorTransaction as DasColorTransaction, LED_COUNT as DAS_LED_COUNT, Mode as DasMode,
+    initialize as initialize_das_keyboard, match_model as match_das_keyboard,
+};
+use openrustygb_driver_ddp::{DdpController, DdpDevice};
+use openrustygb_driver_debug::{
+    SETTINGS_KEY as DEBUG_SETTINGS_KEY, apply_direct as apply_debug_direct,
+    parse_settings_str as parse_debug_settings_str,
+};
+use openrustygb_driver_dmx::{
+    BAUD_RATE as DMX_BAUD_RATE, DmxDevice, apply_frame as apply_dmx_frame,
+    frame as build_dmx_frame, prepare_port as prepare_dmx_port,
+};
 use openrustygb_driver_dream_cheeky_webmail_notifier::{
     DirectColorTransaction as DreamColorTransaction, Initialization as DreamInitialization,
     MATCH as DREAM_MATCH, OUTPUT_REPORT_LEN as DREAM_REPORT_LEN, matches as matches_dream,
+};
+use openrustygb_driver_drgb::{
+    MODELS as DRGB_MODELS, REPORT_LEN as DRGB_REPORT_LEN, V4_REPORT_LEN as DRGB_V4_REPORT_LEN,
+    apply_v4 as apply_drgb_v4, apply65 as apply_drgb65, frame as build_drgb_frame,
+    match_model as match_drgb_model, matcher as drgb_matcher,
 };
 use openrustygb_driver_ducky_keyboard::{
     DirectColorTransaction as DuckyColorTransaction, DuckyModel,
     Initialization as DuckyInitialization, InvalidColorCount as DuckyInvalidColorCount,
     OUTPUT_REPORT_LEN as DUCKY_REPORT_LEN, match_model as match_ducky,
 };
+use openrustygb_driver_dygma_raise::{
+    BAUD_RATE as DYGMA_RAISE_BAUD_RATE, LED_COUNT as DYGMA_RAISE_LED_COUNT,
+    USB_PRODUCT_ID as DYGMA_RAISE_PID, USB_VENDOR_ID as DYGMA_RAISE_VID,
+    apply_direct as apply_dygma_raise_direct, location as dygma_raise_location,
+};
+use openrustygb_driver_e131::{E131Controller, E131Device};
+use openrustygb_driver_edifier_halo::{
+    AmbientMode as EdifierAmbientMode, AmbientTransaction as EdifierAmbientTransaction,
+    MATCH as EDIFIER_MATCH, REPORT_LEN as EDIFIER_REPORT_LEN,
+    ScreenColorTransaction as EdifierScreenColorTransaction, ScreenMode as EdifierScreenMode,
+    matches as matches_edifier,
+};
 use openrustygb_driver_ek_loop_connect::{
     EkMode, InvalidSpeed as EkInvalidSpeed, MATCH as EK_MATCH,
     ModeTransaction as EkModeTransaction, OUTPUT_REPORT_LEN as EK_REPORT_LEN,
     matches as matches_ek,
+};
+use openrustygb_driver_elgato_key_light::{
+    ConfiguredDevice as ElgatoKeyLightDevice, KeyLightUpdate, PORT as ELGATO_KEY_LIGHT_PORT,
+    SETTINGS_KEY as ELGATO_KEY_LIGHT_SETTINGS_KEY,
+};
+use openrustygb_driver_elgato_light_strip::{
+    ConfiguredDevice as ElgatoLightStripDevice, LightStripUpdate, PORT as ELGATO_LIGHT_STRIP_PORT,
+    SETTINGS_KEY as ELGATO_LIGHT_STRIP_SETTINGS_KEY,
+    UPDATE_DELAY_MS as ELGATO_LIGHT_STRIP_UPDATE_DELAY_MS,
 };
 use openrustygb_driver_elgato_stream_deck_mk2::{
     BUTTON_COUNT as STREAM_DECK_BUTTON_COUNT, FrameBuildError as StreamDeckFrameBuildError,
     FullFrameTransaction as StreamDeckFrameTransaction, MATCH as STREAM_DECK_MATCH,
     OUTPUT_REPORT_LEN as STREAM_DECK_REPORT_LEN, matches as matches_stream_deck,
 };
+use openrustygb_driver_ene_smbus::{
+    ARION_PRODUCT, ARION_VENDOR, ASUS_SUBVENDOR as ENE_ASUS_SUBVENDOR, ColorChoice as EneColor,
+    DIRECTION_LEFT as ENE_DIRECTION_LEFT, DIRECTION_RIGHT as ENE_DIRECTION_RIGHT,
+    GPU_ADDRESS as ENE_GPU_ADDRESS, MAX_BLOCK_SMBUS as ENE_MAX_BLOCK,
+    MAX_BLOCK_STORAGE as ENE_MAX_STORAGE, SPECTRIX_MODEL, Wire as EneWire, arion_config,
+    direct_colors as ene_direct_colors, direct_mode as ene_direct_mode, dram_smbus as ene_dram_pci,
+    effect_colors as ene_effect_colors, match_gpu as match_ene_gpu, mobo_smbus as ene_mobo_pci,
+    mode_from_token as ene_mode, mode_script as ene_mode_script,
+    motherboard_subvendor as ene_motherboard_subvendor, save_direct as ene_save_direct,
+    save_script as ene_save_script,
+};
+use openrustygb_driver_espurna::{
+    ColorUpdate as EspurnaColorUpdate, ConfiguredDevice as EspurnaDevice,
+    SETTINGS_KEY as ESPURNA_SETTINGS_KEY,
+};
+use openrustygb_driver_evga_acx30_smbus::{
+    SMBUS_ADDRESS as EVGA_ACX30_ADDRESS, bus_matches as evga_acx30_bus,
+    color_update as evga_acx30_color, mode_from_name as evga_acx30_mode_name,
+    mode_update as evga_acx30_mode,
+};
+use openrustygb_driver_evga_ampere_gpu::{
+    ADDRESS as EVGA_AMPERE_ADDRESS, ZoneConfig as EvgaAmpereConfig, match_pci as match_evga_ampere,
+    mode as evga_ampere_mode, resize_block as evga_ampere_resize, save_block as evga_ampere_save,
+    update_mode as evga_ampere_update,
+};
+use openrustygb_driver_evga_gp102_gpu::{
+    PciIds as EvgaGp102PciIds, REGISTERED_I2C_ADDRESS as EVGA_GP102_REGISTERED_ADDRESS,
+    color_commands as evga_gp102_colors, match_detector as match_evga_gp102,
+    mode_from_name as evga_gp102_mode_name, mode_write as evga_gp102_mode_write,
+    zone_from_key as evga_gp102_zone,
+};
+use openrustygb_driver_evga_pascal_gpu::{
+    I2C_ADDRESS as EVGA_PASCAL_ADDRESS, LED_COUNT as EVGA_PASCAL_LED_COUNT, Mode as EvgaPascalMode,
+    PciIds as EvgaPascalPciIds, color_commands as evga_pascal_colors,
+    match_detector as match_evga_pascal, mode_command as evga_pascal_mode,
+    save_command as evga_pascal_save,
+};
+use openrustygb_driver_evga_turing_gpu::{
+    ADDRESS as EVGA_TURING_ADDRESS, direct_update as evga_turing_direct,
+    match_detector as match_evga_turing, mode_command as evga_turing_mode_command,
+    mode_from_name as evga_turing_mode_name, save_settings as evga_turing_save,
+};
+use openrustygb_driver_evga_usb::{
+    KEYBOARD_DIRECT_LEN as EVGA_KEYBOARD_REPORT_LEN, MOUSE_REPORT_LEN as EVGA_MOUSE_REPORT_LEN,
+    Model as EvgaUsbModel, X12_REPORT_LEN as EVGA_X12_REPORT_LEN,
+    apply_direct_keyboard as apply_evga_keyboard, apply_direct_mouse as apply_evga_mouse,
+    apply_direct_x12 as apply_evga_x12, match_model as match_evga_usb,
+};
+use openrustygb_driver_evision_keyboard::{
+    DETECTORS as EVISION_DETECTORS, REPORT_LEN as EVISION_REPORT_LEN,
+    apply_direct as apply_evision_direct, matches as matches_evision,
+};
+use openrustygb_driver_fan_bus::{
+    BAUD_RATE as FAN_BUS_BAUD_RATE, FIRST_DEVICE_ADDRESS as FAN_BUS_FIRST_ADDRESS, FanBus,
+    LAST_DEVICE_ADDRESS as FAN_BUS_LAST_ADDRESS, LED_COUNT as FAN_BUS_LED_COUNT,
+    SETTINGS_KEY as FAN_BUS_SETTINGS_KEY,
+};
 use openrustygb_driver_faustus_keyboard::{
     DEFAULT_BASE_PATH as FAUSTUS_BASE_PATH, FaustusMode, FaustusUpdate, detect_at as detect_faustus,
+};
+use openrustygb_driver_fnatic_streak::{
+    DirectPackets as FnaticDirectPackets, Direction as FnaticDirection, Mode as FnaticMode,
+    Model as FnaticModel, REPORT_LEN as FNATIC_REPORT_LEN,
+    STREAK65_REPORT_LEN as FNATIC_STREAK65_REPORT_LEN, apply_legacy as apply_fnatic_legacy,
+    apply_streak65 as apply_fnatic_streak65, direct_packets as fnatic_direct_packets,
+    effect_packets as fnatic_effect_packets, match_model as match_fnatic,
+};
+use openrustygb_driver_gainward_gpu::{
+    ADDRESS_V1 as GAINWARD_V1, ADDRESS_V2 as GAINWARD_V2, match_detector as match_gainward,
+    v1_colors as gainward_v1_colors, v2_leds as gainward_v2_leds,
+    v2_mode_from_name as gainward_v2_mode, v2_mode_update as gainward_v2_mode_update,
+};
+use openrustygb_driver_gaizonggai_keyboard::{
+    Model as GaizonggaiModel, REPORT_LEN as GAIZHONGGAI_REPORT_LEN,
+    direct_packets as gaizonggai_direct_packets, matches as match_gaizonggai,
+};
+use openrustygb_driver_galax_gpu::{
+    Protocol as GalaxProtocol, match_pci as match_galax, protocol as galax_protocol,
+    v1_command as galax_v1_command, v1_mode as galax_v1_mode, v2_color_command as galax_v2_color,
+    v2_mode as galax_v2_mode, v2_mode_writes as galax_v2_mode_writes, v2_save as galax_v2_save,
 };
 use openrustygb_driver_gamesir_nova_lite_2::{
     MATCH as GAMESIR_MATCH, OUTPUT_REPORT_LEN as GAMESIR_REPORT_LEN,
     StaticColorTransaction as GameSirColorTransaction, matches as matches_gamesir,
+};
+use openrustygb_driver_gigabyte_aorus_atc800::{
+    Atc800Mode, FEATURE_REPORT_LEN as ATC800_REPORT_LEN, InvalidSettings as Atc800InvalidSettings,
+    MATCH as ATC800_MATCH, ModeTransaction as Atc800ModeTransaction, Zone as Atc800Zone,
+    matches as matches_atc800,
 };
 use openrustygb_driver_gigabyte_aorus_c300_glass::{
     AorusCaseMode, FEATURE_REPORT_LEN as AORUS_CASE_REPORT_LEN,
     InvalidSettings as AorusCaseInvalidSettings, MATCH as AORUS_CASE_MATCH,
     ModeTransaction as AorusCaseModeTransaction, matches as matches_aorus_case,
 };
+use openrustygb_driver_gigabyte_aorus_laptop::{
+    COLOR_REPORT_LEN as AORUS_LAPTOP_COLOR_LEN, CustomTransaction as AorusLaptopCustom,
+    Direction as AorusLaptopDirection, EndpointKind as AorusLaptopKind,
+    HardwareSettings as AorusLaptopHardware, Mode as AorusLaptopMode,
+    direct_report as aorus_laptop_direct, hardware_report as aorus_laptop_hardware,
+    match_model as match_aorus_laptop, matcher as aorus_laptop_matcher,
+};
 use openrustygb_driver_gigabyte_aorus_m2::{
     AorusMode, DirectColorTransaction as AorusDirectColorTransaction,
     FEATURE_REPORT_LEN as AORUS_REPORT_LEN, InvalidSettings as AorusInvalidSettings,
     MATCH as AORUS_MATCH, ModeTransaction as AorusModeTransaction, matches as matches_aorus,
+};
+use openrustygb_driver_gigabyte_castor3::{
+    Castor3Mode, EffectTransaction as Castor3Transaction, MATCH as CASTOR3_MATCH,
+    OUTPUT_REPORT_LEN as CASTOR3_REPORT_LEN, matches as matches_castor3,
+    query_firmware as query_castor3_firmware,
+};
+use openrustygb_driver_gigabyte_rgb_fusion::{
+    FusionMode as FusionSmbusMode, SMBUS_ADDRESS as FUSION_SMBUS_ADDRESS,
+    bus_matches as fusion_smbus_matches, led_color_transfers as fusion_smbus_color,
+    mode_transfers as fusion_smbus_mode,
+};
+use openrustygb_driver_gigabyte_rgb_fusion_gpu::{
+    Detector as FusionGpuDetector, FusionMode as FusionGpuMode, PciIds as FusionGpuPciIds,
+    color_bytes as fusion_gpu_color, matching_detectors as match_fusion_gpu,
+    mode_bytes as fusion_gpu_mode, save_mode_bytes as fusion_gpu_save,
+};
+use openrustygb_driver_gigabyte_rgb_fusion2_blackwell_gpu::{
+    ADDRESS as FUSION2_BLACKWELL_ADDRESS, COLOR_SPECIFIC as FUSION2_BLACKWELL_SPECIFIC,
+    led_count as fusion2_blackwell_led_count, match_pci as match_fusion2_blackwell,
+    mode_from_name as fusion2_blackwell_mode, save_packet as fusion2_blackwell_save,
+    set_zone as fusion2_blackwell_zone, update_leds as fusion2_blackwell_update,
+};
+use openrustygb_driver_gigabyte_rgb_fusion2_dram::{
+    EffectState as Fusion2DramState, SMBUS_ADDRESS as FUSION2_DRAM_ADDRESS,
+    dram_smbus as fusion2_dram_bus, plan_direct as plan_fusion2_dram_direct,
+};
+use openrustygb_driver_gigabyte_rgb_fusion2_gpu::{
+    FusionState as Fusion2GpuState, MODE_COLOR_SHIFT as FUSION2_GPU_SHIFT,
+    MODE_TRICOLOR as FUSION2_GPU_TRICOLOR, match_detectors as match_fusion2_gpu,
+    mode_from_name as fusion2_gpu_mode, save_config as fusion2_gpu_save,
+    update_leds as fusion2_gpu_update,
+};
+use openrustygb_driver_gigabyte_rgb_fusion2_smbus::{
+    GIGABYTE_SUBSYSTEM as FUSION2_SMBUS_SUBSYSTEM, LedBank as Fusion2SmbusBank,
+    board_supported as fusion2_smbus_board, mobo_smbus as fusion2_smbus_mobo,
+    mode_from_name as fusion2_smbus_mode, update_leds as fusion2_smbus_leds,
+    update_zone as fusion2_smbus_zone,
+};
+use openrustygb_driver_gigabyte_rgb_fusion2_usb::{
+    DETECTORS as FUSION2_USB_DETECTORS, REPORT_LEN as FUSION2_USB_REPORT_LEN,
+    apply_direct as apply_fusion2_usb_direct, match_model as match_fusion2_usb,
+    matches as matches_fusion2_usb,
+};
+use openrustygb_driver_gigabyte_superio_rgb::{
+    SuperIoMode as GigabyteSuperIoMode, board_matches as gigabyte_superio_board,
+    color_ops as gigabyte_superio_color, mode_ops as gigabyte_superio_mode,
+    parse_sio_address as parse_gigabyte_superio_address,
 };
 use openrustygb_driver_glorious_model_i::{
     FEATURE_REPORT_LEN as GLORIOUS_REPORT_LEN, GloriousMode,
@@ -97,10 +495,61 @@ use openrustygb_driver_glorious_model_i::{
     ModeTransaction as GloriousModeTransaction, firmware_version as glorious_firmware_version,
     matches as matches_glorious,
 };
+use openrustygb_driver_govee::{
+    ConfiguredDevice as GoveeDevice, DEVICE_PORT as GOVEE_DEVICE_PORT,
+    SETTINGS_KEY as GOVEE_SETTINGS_KEY, direct_packet as govee_direct_packet,
+    razer_enable_packet as govee_razer_enable_packet,
+    static_color_packet as govee_static_color_packet,
+};
+use openrustygb_driver_hid_lamp_array::{
+    MULTI_UPDATE_REPORT_LEN as LAMP_ARRAY_OPEN_LEN, apply_direct as apply_lamp_array,
+    matcher as lamp_array_matcher,
+};
+use openrustygb_driver_holtek::{
+    A1FA_FEATURE_REPORT_LEN, A1FA_MATCH, A1FA_MODE_BREATHING, A1FA_MODE_NEON, A1FA_MODE_RAINBOW,
+    A1FA_MODE_STATIC, A070_FEATURE_REPORT_LEN, A070_MATCH, A070_MODE_BREATHING_FAST,
+    A070_MODE_BREATHING_MEDIUM, A070_MODE_BREATHING_SLOW, A070_MODE_STATIC,
+    match_model as match_holtek, write_a1fa, write_a070_color, write_a070_mode,
+};
 use openrustygb_driver_hp_omen_30l::{
     InvalidSettings as OmenInvalidSettings, MATCH as OMEN_MATCH,
     ModeTransaction as OmenTransaction, OUTPUT_REPORT_LEN as OMEN_REPORT_LEN, OmenMode,
     matches as matches_omen,
+};
+use openrustygb_driver_hp_omen_laptop::{
+    LOCATION as OMEN_LAPTOP_LOCATION, MODE_DIRECT as OMEN_LAPTOP_DIRECT,
+    MODE_OFF as OMEN_LAPTOP_OFF, color_query_request as omen_laptop_query,
+    color_triples as omen_laptop_triples, mode_request as omen_laptop_mode,
+};
+use openrustygb_driver_hyperx_dram::{
+    ADDRESS as HYPERX_DRAM_ADDRESS, COLOR_NONE as HYPERX_COLOR_NONE,
+    COLOR_RANDOM as HYPERX_COLOR_RANDOM, COLOR_SPECIFIC as HYPERX_COLOR_SPECIFIC,
+    device_update_mode as hyperx_mode_update, direct_colors as hyperx_direct,
+    dram_smbus as hyperx_dram_pci, effect_update as hyperx_effect, mode_from_name as hyperx_mode,
+};
+use openrustygb_driver_hyperx_keyboard::{
+    ELITE_REPORT_LEN as HYPERX_KEYBOARD_REPORT_LEN, apply_direct as apply_hyperx_keyboard,
+    match_model as match_hyperx_keyboard, matches as matches_hyperx_keyboard,
+};
+use openrustygb_driver_hyperx_microphone::{
+    DirectColorTransaction as HyperXMicrophoneColorTransaction,
+    FEATURE_REPORT_LEN as HYPERX_MICROPHONE_REPORT_LEN, match_model as match_hyperx_microphone,
+};
+use openrustygb_driver_hyperx_microphone_v2::{
+    CommunicationState as HyperXMicrophoneV2CommunicationState,
+    DirectColorTransaction as HyperXMicrophoneV2ColorTransaction,
+    MATCH as HYPERX_MICROPHONE_V2_MATCH, REPORT_LEN as HYPERX_MICROPHONE_V2_REPORT_LEN,
+    SaveColorTransaction as HyperXMicrophoneV2SaveTransaction,
+    matches as matches_hyperx_microphone_v2,
+};
+use openrustygb_driver_hyperx_mouse::{
+    DART_OUTPUT_REPORT_LEN as HYPERX_MOUSE_DART_REPORT_LEN, DartMode as HyperXMouseDartMode,
+    DartModeTransaction as HyperXMouseDartTransaction, DartSaveTransaction as HyperXMouseDartSave,
+    FEATURE_REPORT_LEN as HYPERX_MOUSE_REPORT_LEN, FpsProCoreDirect as HyperXMouseFpsDirect,
+    HASTE_FEATURE_REPORT_LEN as HYPERX_MOUSE_HASTE_REPORT_LEN,
+    HasteDirect as HyperXMouseHasteDirect, PulsefireProtocol as HyperXMouseProtocol,
+    RaidDirect as HyperXMouseRaidDirect, SurgeDirect as HyperXMouseSurgeDirect,
+    match_model as match_hyperx_mouse,
 };
 use openrustygb_driver_hyperx_mousemat::{
     DirectColorTransaction as HyperXMousematColorTransaction,
@@ -115,6 +564,18 @@ use openrustygb_driver_hyte_keeb_tkl::{
     InvalidColorCounts as HyteInvalidColorCounts, KEY_LED_COUNT as HYTE_KEY_LED_COUNT,
     MATCH as HYTE_MATCH, OUTPUT_REPORT_LEN as HYTE_REPORT_LEN,
     UNDERGLOW_LED_COUNT as HYTE_UNDERGLOW_LED_COUNT, matches as matches_hyte,
+};
+use openrustygb_driver_hyte_mousemat::{
+    LED_COUNT as HYTE_MOUSEMAT_LED_COUNT, apply_direct as apply_hyte_mousemat,
+    matches as matches_hyte_mousemat,
+};
+use openrustygb_driver_hyte_nexus::{
+    BAUD_RATE as HYTE_NEXUS_BAUD_RATE, Model as HyteNexusModel,
+    NP50_PRODUCT_ID as HYTE_NEXUS_NP50_PID, Q60_PRODUCT_ID as HYTE_NEXUS_Q60_PID,
+    USB_VENDOR_ID as HYTE_NEXUS_VID, apply_stream as apply_hyte_nexus_stream,
+    channel_led_count as hyte_nexus_channel_led_count,
+    read_channel_info as read_hyte_nexus_channel, read_device_info as read_hyte_nexus_device,
+    read_firmware as read_hyte_nexus_firmware, stream_frame as hyte_nexus_stream_frame,
 };
 use openrustygb_driver_instant_mice::{
     Direction as InstantDirection, FEATURE_REPORT_LEN as INSTANT_REPORT_LEN, InstantMode,
@@ -134,14 +595,105 @@ use openrustygb_driver_ionico::{
     OUTPUT_REPORT_LEN as IONICO_OUTPUT_REPORT_LEN, SaveTransaction as IonicoSaveTransaction,
     match_model as match_ionico,
 };
+use openrustygb_driver_jginyue_internal_usb::{
+    DIRECTION_LEFT as JGINYUE_DIRECTION_LEFT, DIRECTION_RIGHT as JGINYUE_DIRECTION_RIGHT,
+    MODE_BREATHING as JGINYUE_MODE_BREATHING, MODE_CYCLING as JGINYUE_MODE_CYCLING,
+    MODE_OFF as JGINYUE_MODE_OFF, MODE_RANDOM as JGINYUE_MODE_RANDOM,
+    MODE_STATIC as JGINYUE_MODE_STATIC, MODE_STROBE as JGINYUE_MODE_STROBE,
+    MODE_WATER as JGINYUE_MODE_WATER, MODE_WAVE as JGINYUE_MODE_WAVE,
+    OUTPUT_REPORT_LEN as JGINYUE_REPORT_LEN, Zone as JginyueZone, ZoneConfig as JginyueZoneConfig,
+    apply_direct as apply_jginyue_direct, apply_mode as apply_jginyue_mode,
+    apply_zone_size as apply_jginyue_zone_size, matcher as jginyue_matcher,
+    matches as matches_jginyue, query_firmware as query_jginyue_firmware,
+};
+use openrustygb_driver_jginyue_internal_usb_v2::{
+    Area as JginyueV2Area, BAUD_RATE as JGINYUE_V2_BAUD_RATE,
+    HID_REPORT_LEN as JGINYUE_V2_REPORT_LEN, MODE_BREATHING as JGINYUE_V2_MODE_BREATHING,
+    MODE_CYCLING as JGINYUE_V2_MODE_CYCLING,
+    MODE_CYCLING_BREATHING as JGINYUE_V2_MODE_CYCLING_BREATHING,
+    MODE_CYCLING_RAINING as JGINYUE_V2_MODE_CYCLING_RAINING, MODE_METEOR as JGINYUE_V2_MODE_METEOR,
+    MODE_MULTICOLOR_CYCLING as JGINYUE_V2_MODE_MULTICOLOR_CYCLING,
+    MODE_MULTICOLOR_WATER_1 as JGINYUE_V2_MODE_MULTICOLOR_WATER_1,
+    MODE_MULTICOLOR_WATER_2 as JGINYUE_V2_MODE_MULTICOLOR_WATER_2, MODE_OFF as JGINYUE_V2_MODE_OFF,
+    MODE_RAINBOW as JGINYUE_V2_MODE_RAINBOW, MODE_RANDOM as JGINYUE_V2_MODE_RANDOM,
+    MODE_ROTATE_STAR as JGINYUE_V2_MODE_ROTATE_STAR, MODE_STATIC as JGINYUE_V2_MODE_STATIC,
+    MODE_SUNRISE as JGINYUE_V2_MODE_SUNRISE, MODE_WATER as JGINYUE_V2_MODE_WATER,
+    MODE_WAVE as JGINYUE_V2_MODE_WAVE, PRODUCT_ID as JGINYUE_V2_PID, VENDOR_ID as JGINYUE_V2_VID,
+    apply_direct as apply_jginyue_v2_direct, apply_mode as apply_jginyue_v2_mode,
+    direct_frame as jginyue_v2_direct_frame, discover as discover_jginyue_v2,
+    manufacturer_matches as jginyue_v2_manufacturer_matches, matcher as jginyue_v2_matcher,
+    matches as matches_jginyue_v2, mode_report as jginyue_v2_mode_report,
+};
+use openrustygb_driver_kasa_smart::{
+    Command as KasaCommand, ConfiguredDevice as KasaDevice, KasaType,
+    MAX_CONNECTION_ATTEMPTS as KASA_MAX_CONNECTION_ATTEMPTS, PORT as KASA_PORT,
+    SETTINGS_KEY as KASA_SETTINGS_KEY, SystemInfo as KasaSystemInfo,
+};
+use openrustygb_driver_keychron_keyboard::{
+    KeychronMode, MATCH as KEYCHRON_MATCH, ModeState as KeychronModeState,
+    REPORT_LEN as KEYCHRON_REPORT_LEN, Transaction as KeychronTransaction,
+    matches as matches_keychron,
+};
+use openrustygb_driver_kingston_fury_dram::{
+    BASE_DDR4 as KINGSTON_DDR4, BASE_DDR5 as KINGSTON_DDR5, COLOR_NONE as KINGSTON_COLOR_NONE,
+    COLOR_PER_LED as KINGSTON_COLOR_PER_LED, COLOR_SPECIFIC as KINGSTON_COLOR_SPECIFIC,
+    DIRECTION_DOWN as KINGSTON_DIRECTION_DOWN, DIRECTION_UP as KINGSTON_DIRECTION_UP,
+    Device as KingstonFuryDevice, Update as KingstonFuryUpdate, dram_smbus as kingston_fury_pci,
+    mode_from_token as kingston_fury_mode, update_device as kingston_fury_update,
+};
+use openrustygb_driver_led_strip::{
+    DEFAULT_BAUD as LED_STRIP_BAUD, Protocol as LedStripProtocol,
+    SETTINGS_KEY as LED_STRIP_SETTINGS_KEY, apply_serial as apply_led_strip,
+};
 use openrustygb_driver_lego_dimensions_toypad::{
     Activation as LegoActivation, DirectColorTransaction as LegoDirectColorTransaction,
     MATCH as LEGO_MATCH, ModeTransaction as LegoModeTransaction,
     OUTPUT_REPORT_LEN as LEGO_REPORT_LEN, ToypadMode, matches as matches_lego,
 };
+use openrustygb_driver_lenovo_motherboard::{
+    InvalidSettings as LenovoInvalidSettings, MATCH as LENOVO_MATCH, Mode as LenovoMode,
+    ModeTransaction as LenovoTransaction, REPORT_LEN as LENOVO_REPORT_LEN,
+    matches as matches_lenovo,
+};
+use openrustygb_driver_lenovo_usb::{
+    FOUR_ZONE_BRIGHTNESS_HIGH, K510_MODE_NORMAL, Kind as LenovoKind, M300Mode, MODE_DIRECTION_LEFT,
+    ZoneLed, apply_four_zone, apply_k510, apply_legion_gen7_8, apply_legion_usb, apply_m300,
+    match_detector as match_lenovo_usb, matches as matches_lenovo_usb,
+};
 use openrustygb_driver_lexip_np93_alpha::{
     DirectColorTransaction as LexipColorTransaction, MATCH as LEXIP_MATCH,
     OUTPUT_REPORT_LEN as LEXIP_REPORT_LEN, matches as matches_lexip,
+};
+use openrustygb_driver_lg_monitor::{
+    ControllerState as LgState, DirectTransaction as LgDirectTransaction,
+    InvalidSettings as LgInvalidSettings, LED_COUNT as LG_LED_COUNT, LgMode, MATCH as LG_MATCH,
+    OUTPUT_REPORT_LEN as LG_REPORT_LEN, PersistentModeTransaction as LgPersistentModeTransaction,
+    matches as matches_lg,
+};
+use openrustygb_driver_lian_li::{
+    Kind as LianLiKind, al_color, gaii_static, hub_color, match_hid as match_lianli_hid,
+    match_usb as match_lianli_usb, screen_packets, sl_color, strimer_direct,
+};
+use openrustygb_driver_lifx::{
+    ConfiguredDevice as LifxDevice, PacketBuilder as LifxPacketBuilder,
+    SETTINGS_KEY as LIFX_SETTINGS_KEY, UDP_PORT as LIFX_PORT,
+};
+use openrustygb_driver_light_salt::{
+    DeviceKind as LightSaltKind, MATCH as LIGHT_SALT_MATCH, WRITE_LEN as LIGHT_SALT_WRITE_LEN,
+    apply_colors as apply_light_salt, apply_save as save_light_salt,
+    expected_color_count as light_salt_color_count, matches as matches_light_salt,
+};
+use openrustygb_driver_linux_led::{
+    ConfiguredDevice as LinuxLedDevice, SETTINGS_KEY as LINUX_LED_SETTINGS_KEY,
+};
+use openrustygb_driver_logitech::{
+    G810_ORION, G910_ORION, G915_WIRED, G915_WIRELESS, Kind as LogitechKind,
+    OrionBytes as LogitechOrion, active_detectors as active_logitech,
+    g203l_colors as logitech_g203l, g213_direct as logitech_g213, g600_mode as logitech_g600,
+    g810_commit as logitech_g810_commit, g810_frame as logitech_g810_frame,
+    g815_commit as logitech_g815_commit, g815_led as logitech_g815, g915_led as logitech_g915,
+    g933_mode as logitech_g933, hidpp_static as logitech_hidpp,
+    lightsync_mode as logitech_lightsync, x56_color as logitech_x56, x56_save as logitech_x56_save,
 };
 use openrustygb_driver_luxafor_flag::{
     DirectTransaction as LuxaforDirectTransaction, InvalidColorCount as LuxaforInvalidColorCount,
@@ -154,33 +706,217 @@ use openrustygb_driver_madcatz_cyborg_light::{
     IntensityTransaction as MadCatzIntensity, MATCH as MADCATZ_MATCH,
     OPEN_REPORT_LEN as MADCATZ_REPORT_LEN, matches as matches_madcatz,
 };
+use openrustygb_driver_manli_gpu::{
+    I2C_ADDRESS as MANLI_ADDRESS, PciIds as ManliPciIds, match_detector as match_manli,
+    mode_from_name as manli_mode_name, mode_packet as manli_mode_packet,
+    mode_uses_color as manli_uses_color, off_packet as manli_off_packet,
+    selected_color as manli_selected_color,
+};
+use openrustygb_driver_mintaka_keyboard::{
+    ALL_MODES as MINTAKA_ALL_MODES, BRIGHTNESS_MAX as MINTAKA_BRIGHTNESS_MAX,
+    FEATURE_REPORT_LEN as MINTAKA_REPORT_LEN, LED_COUNT as MINTAKA_LED_COUNT,
+    MATCH as MINTAKA_MATCH, MintakaMode, ModeState as MintakaModeState,
+    Transaction as MintakaTransaction, matches as matches_mintaka,
+};
+use openrustygb_driver_mnt_keyboard::{
+    MATCH_POCKET as MNT_POCKET_MATCH, MATCH_REFORM as MNT_REFORM_MATCH, Model as MntModel,
+    POCKET_REPORT_LEN as MNT_POCKET_REPORT_LEN, REFORM_REPORT_LEN as MNT_REFORM_REPORT_LEN,
+    apply_pocket as apply_mnt_pocket, apply_reform as apply_mnt_reform, match_model as match_mnt,
+};
+use openrustygb_driver_mountain_keyboard::{
+    MATCHES as MOUNTAIN_MATCHES, Model as MountainModel, REPORT_LEN as MOUNTAIN_REPORT_LEN,
+    apply_everest_direct, apply_everest_save, apply_everest60_direct, apply_everest60_save,
+    match_model as match_mountain, matches as matches_mountain,
+};
 use openrustygb_driver_msi_3_zone_keyboard::{
     FEATURE_REPORT_LEN as MSI_REPORT_LEN, MATCH as MSI_MATCH,
     PerLedColorTransaction as MsiColorTransaction, matches as matches_msi,
+};
+use openrustygb_driver_msi_gpu::{
+    COLOR_PER_LED as MSI_COLOR_PER_LED, COLOR_SPECIFIC as MSI_COLOR_SPECIFIC,
+    DIRECTION_LEFT as MSI_DIRECTION_LEFT, DIRECTION_RIGHT as MSI_DIRECTION_RIGHT,
+    Protocol as MsiProtocol, match_pci as match_msi_gpu, mode_from_token as msi_mode,
+    v1_leds as msi_v1_leds, v1_mode as msi_v1_mode, v1_save as msi_v1_save, v2_save as msi_v2_save,
+    v2_update as msi_v2_update,
+};
+use openrustygb_driver_msi_keyboard::{
+    MS1565_MATCH, MYSTIC_MATCHES, Ms1565Mode, Ms1565Transaction, Ms1565Zone, MysticMode,
+    MysticTransaction, REPORT_LEN as MSI_KEYBOARD_REPORT_LEN,
+    WaveDirection as MsiKeyboardWaveDirection, match_model as match_msi_keyboard,
 };
 use openrustygb_driver_msi_laptop::{
     DirectColorReport as MsiLaptopColorReport, FEATURE_REPORT_LEN as MSI_LAPTOP_REPORT_LEN,
     InvalidColorCount as MsiLaptopInvalidColorCount, MsiLaptopDevice, SystemIdentity,
     match_device as match_msi_laptop,
 };
+use openrustygb_driver_msi_monitor::{
+    DISABLED_DUAL_BLOCK_LAYOUTS, MATCH as MSI_MONITOR_MATCH,
+    PACKET_72_LEN as MSI_MONITOR_REPORT_LEN, Protocol as MsiMonitorProtocol,
+    UNIMPLEMENTED_BULK_82_VERSIONS, apply_72_direct as apply_msi_monitor_72,
+    apply_legacy_direct as apply_msi_monitor_legacy, matches as matches_msi_monitor,
+    protocol_for_version as msi_monitor_protocol, query_layout_version as query_msi_monitor,
+};
+use openrustygb_driver_msi_motherboard::{
+    ResizableLeds as MsiMoboLeds, direct_report_112 as msi_mobo_112,
+    direct_report_162 as msi_mobo_162, direct_report_185 as msi_mobo_185,
+    direct_reports_761 as msi_mobo_761, match_model as match_msi_motherboard,
+};
+use openrustygb_driver_msi_optix::{
+    MATCH as MSI_OPTIX_MATCH, ModeTransaction as MsiOptixTransaction, OptixMode,
+    REPORT_LEN as MSI_OPTIX_REPORT_LEN, matches as matches_msi_optix,
+};
+use openrustygb_driver_msi_rgb::{
+    manufacturer_matches as msi_rgb_manufacturer, match_board as match_msi_rgb_board,
+    parse_sio_address as parse_msi_rgb_address, prepare_direct as prepare_msi_rgb,
+};
+use openrustygb_driver_msi_vigor_gk30::{
+    Direction as VigorDirection, FEATURE_REPORT_LEN as VIGOR_REPORT_LEN,
+    LED_COUNT as VIGOR_LED_COUNT, MATCH as VIGOR_MATCH, ModeColor as VigorModeColor,
+    ModeTransaction as VigorModeTransaction, VigorMode, matches as matches_vigor,
+};
 use openrustygb_driver_n5312a_mouse::{
     ColorTransaction as N5312ColorTransaction, FEATURE_REPORT_LEN as N5312_REPORT_LEN,
     Initialization as N5312Initialization, InvalidModeSettings, MATCH as N5312_MATCH,
     ModeTransaction as N5312ModeTransaction, N5312Mode, matches as matches_n5312,
 };
+use openrustygb_driver_nanoleaf::{
+    ConfiguredDevice as NanoleafDevice, DeviceInfo as NanoleafDeviceInfo,
+    ExternalVersion as NanoleafExternalVersion, HttpRequest as NanoleafHttpRequest,
+    SETTINGS_KEY as NANOLEAF_SETTINGS_KEY, V2_EXTERNAL_CONTROL_PORT as NANOLEAF_V2_PORT,
+    external_frame as nanoleaf_external_frame, parse_v1_external_target as nanoleaf_v1_target,
+};
+use openrustygb_driver_nollie::{
+    FULL_SPEED_REPORT_LEN as NOLLIE_FULL_REPORT_LEN, FullSpeedFrame as NollieFullSpeedFrame,
+    HIGH_SPEED_REPORT_LEN as NOLLIE_HIGH_REPORT_LEN, HighSpeedFrame as NollieHighSpeedFrame,
+    Model as NollieModel, Protocol as NollieProtocol,
+    apply_full_speed_report as apply_nollie_config_report,
+    led_count_init_report as nollie_led_count_init_report, match_model as match_nollie,
+    matcher as nollie_matcher, mos_enabled_for_zone_26 as nollie_mos_enabled_for_zone_26,
+    mos_report as nollie_mos_report,
+};
 use openrustygb_driver_nvidia_esa_xps_730x::{
     AllZonesTransaction as NvidiaEsaColorTransaction, MATCH as NVIDIA_ESA_MATCH,
     OUTPUT_REPORT_LEN as NVIDIA_ESA_REPORT_LEN, matches as matches_nvidia_esa,
+};
+use openrustygb_driver_nvidia_illumination::{
+    MAX_ZONES as NVIDIA_ILLUM_MAX_ZONES, MODE_DIRECT as NVIDIA_ILLUM_DIRECT,
+    MODE_OFF as NVIDIA_ILLUM_OFF, PciIds as NvidiaIllumPciIds,
+    ZONE_CONTROL_VERSION as NVIDIA_ILLUM_VERSION, Zone as NvidiaIllumZone,
+    ZoneType as NvidiaIllumZoneType, match_detector as match_nvidia_illum,
+    write_zone as write_nvidia_illum_zone,
+};
+use openrustygb_driver_nzxt_hue_plus::{
+    BAUD_RATE as HUE_PLUS_BAUD_RATE, CHANNEL_COUNT as HUE_PLUS_CHANNEL_COUNT, Mode as HuePlusMode,
+    USB_PRODUCT_ID as HUE_PLUS_PID, USB_VENDOR_ID as HUE_PLUS_VID,
+    apply_direct as apply_hue_plus_direct, apply_effect as apply_hue_plus_effect,
+    query_channel_leds as query_hue_plus_channel_leds,
+};
+use openrustygb_driver_nzxt_hue1::{
+    Effect as NzxtHue1Effect, REPORT_LEN as NZXT_HUE1_REPORT_LEN,
+    apply_reports as apply_nzxt_hue1_reports, direct_reports as nzxt_hue1_direct_reports,
+    initialize as initialize_nzxt_hue1, matcher as nzxt_hue1_matcher, matches as matches_nzxt_hue1,
+};
+use openrustygb_driver_nzxt_hue2::{
+    REPORT_LEN as HUE2_REPORT_LEN, apply_direct as apply_hue2, initialize as initialize_hue2,
+    match_device as match_hue2, matcher as hue2_matcher, matches as matches_hue2,
+};
+use openrustygb_driver_nzxt_kraken::{
+    Direction as KrakenDirection, Effect as KrakenEffect, LED_COUNT as KRAKEN_LED_COUNT,
+    Model as KrakenModel, REPORT_LEN as KRAKEN_REPORT_LEN, apply_effect as apply_kraken_effect,
+    direct_updates as kraken_direct_updates, match_model as match_kraken_model,
+    matcher as kraken_matcher, read_status as read_kraken_status,
 };
 use openrustygb_driver_nzxt_lift_mouse::{
     FirmwareHandshake as NzxtFirmwareHandshake, MATCH as NZXT_MATCH,
     PerLedColorTransaction as NzxtColorTransaction, REPORT_LEN as NZXT_REPORT_LEN,
     matches as matches_nzxt,
 };
+use openrustygb_driver_oks_keyboard::{
+    MATCH as OKS_MATCH, ModeSettings as OksModeSettings, OksMode, REPORT_LEN as OKS_REPORT_LEN,
+    Topology as OksTopology, apply_frame as apply_oks_frame, apply_mode as apply_oks_mode,
+    frame_reports as oks_frame_reports, initialize as initialize_oks, matches as matches_oks,
+    mode_report as oks_mode_report,
+};
+use openrustygb_driver_palit_gpu::{
+    I2C_ADDRESS as PALIT_I2C_ADDRESS, LED_COUNT as PALIT_LED_COUNT, PciIds as PalitPciIds,
+    direct_block as palit_direct_block, match_detector as match_palit,
+};
+use openrustygb_driver_patriot_viper::{
+    ADDRESS as PATRIOT_ADDRESS, UI_DIRECT as PATRIOT_UI_DIRECT, direct_colors as patriot_direct,
+    dram_smbus as patriot_dram, effect_colors as patriot_effect,
+    mode_command as patriot_mode_command, mode_from_name as patriot_mode,
+    mode_table as patriot_table,
+};
+use openrustygb_driver_patriot_viper_steel::{
+    DETECTOR_NAME as VIPER_STEEL_NAME, I2C_ADDRESS as VIPER_STEEL_ADDRESS,
+    JEDEC_ID as VIPER_STEEL_JEDEC, LED_COUNT as VIPER_STEEL_LEDS, SPD_DDR4 as VIPER_STEEL_SPD,
+    direct_writes as viper_steel_writes,
+};
 use openrustygb_driver_patriot_viper_v550::{
     FEATURE_REPORT_LEN as VIPER_REPORT_LEN, Initialization as ViperInitialization,
     MATCH as VIPER_MATCH, PerLedColorTransaction as ViperColorTransaction,
     matches as matches_viper,
+};
+use openrustygb_driver_philips_hue::{
+    GAMUT_A as HUE_GAMUT_A, GAMUT_B as HUE_GAMUT_B, GAMUT_C as HUE_GAMUT_C,
+    GAMUT_MAX as HUE_GAMUT_MAX, Gamut as HueGamut, LightInput as HueLightInput,
+    LightState as HueLightState, entertainment_datagram as hue_entertainment,
+    light_send as hue_light_send,
+};
+use openrustygb_driver_philips_wiz::{
+    ColorCommand as PhilipsWizColorCommand, ConfiguredDevice as PhilipsWizDevice,
+    SETTINGS_KEY as PHILIPS_WIZ_SETTINGS_KEY, SceneCommand as PhilipsWizSceneCommand,
+    UDP_PORT as PHILIPS_WIZ_PORT, WhiteStrategy as PhilipsWizWhiteStrategy,
+};
+use openrustygb_driver_pny_argb_epic_x_gpu::{
+    I2C_ADDRESS as PNY_EPIC_ADDRESS, PciIds as PnyEpicPciIds, led_count as pny_epic_led_count,
+    match_detector as match_pny_epic, mode_from_name as pny_epic_mode_name,
+    plan_direct as plan_pny_epic_direct, plan_effect as plan_pny_epic_effect,
+};
+use openrustygb_driver_pny_gpu::{
+    I2C_ADDRESS as PNY_GPU_ADDRESS, PciIds as PnyGpuPciIds, cycle_writes as pny_gpu_cycle,
+    direct_writes as pny_gpu_direct, match_detector as match_pny_gpu, off_writes as pny_gpu_off,
+    strobe_writes as pny_gpu_strobe,
+};
+use openrustygb_driver_pny_lovelace_gpu::{
+    I2C_ADDRESS as PNY_LOVELACE_ADDRESS, LED_COUNT as PNY_LOVELACE_LEDS,
+    PciIds as PnyLovelacePciIds, breath_packet as pny_lovelace_breath,
+    cycle_packet as pny_lovelace_cycle, direct_packet as pny_lovelace_direct,
+    flash_packet as pny_lovelace_flash, match_detector as match_pny_lovelace,
+    off_packet as pny_lovelace_off, wave_packet as pny_lovelace_wave,
+};
+use openrustygb_driver_powercolor_gpu::{
+    ADDRESS as POWERCOLOR_ADDRESS, Protocol as PowerColorProtocol, match_pci as match_powercolor,
+    v1_all_color as powercolor_v1_color, v1_has_sync as powercolor_v1_sync,
+    v1_mode as powercolor_v1_mode, v1_mode_writes as powercolor_v1_mode_writes,
+    v2_color_writes as powercolor_v2_colors, v2_mode as powercolor_v2_mode,
+    v2_mode_writes as powercolor_v2_mode_writes,
+};
+use openrustygb_driver_qmk::{
+    Kind as QmkKind, apply_keychron_direct, apply_vial_direct, match_detector as match_qmk,
+};
+use openrustygb_driver_razer::{
+    Kind as RazerKind, direct_reports as razer_direct, hanbo_zone as razer_hanbo,
+    kraken_static as razer_kraken_static, kraken_v3_direct as razer_kraken_v3,
+    kraken_v4_direct as razer_kraken_v4, match_detector as match_razer,
+    static_reports as razer_static,
+};
+use openrustygb_driver_realtek_argb::{
+    EffectSettings as RealtekEffectSettings, GroupState as RealtekGroupState,
+    HEADER_SIZE as REALTEK_HEADER_SIZE, MATCH as REALTEK_MATCH, Mode as RealtekMode,
+    command_app_control as realtek_app_control, command_direct as realtek_direct,
+    command_group_read as realtek_group_read, command_group_write as realtek_group_write,
+    command_header_read as realtek_header_read, command_header_write as realtek_header_write,
+    command_write_unlock as realtek_write_unlock, execute as execute_realtek,
+    matches as matches_realtek,
+};
+use openrustygb_driver_realtek_bridge::{
+    MATCHES as REALTEK_BRIDGE_MATCHES, MAX_LEDS as REALTEK_BRIDGE_MAX_LEDS,
+    Mode as RealtekBridgeMode, command_appctl as realtek_bridge_appctl,
+    command_data_write as realtek_bridge_data_write, command_direct as realtek_bridge_direct,
+    command_header_write as realtek_bridge_header_write, effect_data as realtek_bridge_effect,
+    initialize as initialize_realtek_bridge, led_count as realtek_bridge_led_count,
+    match_model as match_realtek_bridge, set_brightness as set_realtek_bridge_brightness,
 };
 use openrustygb_driver_red_square_keyrox::{
     CustomColorTransaction as KeyroxCustomTransaction, Direction as KeyroxDirection,
@@ -193,10 +929,51 @@ use openrustygb_driver_redragon_mice::{
     FEATURE_REPORT_LEN as REDRAGON_REPORT_LEN, Initialization as RedragonInitialization,
     ModeTransaction as RedragonModeTransaction, RedragonMode, match_model as match_redragon,
 };
+use openrustygb_driver_robobloq_light_strip::{
+    DynamicMode as RobobloqDynamicMode, MATCH as ROBOBLOQ_MATCH,
+    OUTPUT_REPORT_LEN as ROBOBLOQ_REPORT_LEN, State as RobobloqState, matches as matches_robobloq,
+    set_brightness as set_robobloq_brightness, set_direct as set_robobloq_direct,
+    set_dynamic_mode as set_robobloq_dynamic_mode, set_dynamic_speed as set_robobloq_dynamic_speed,
+    set_static as set_robobloq_static, startup as startup_robobloq, turn_off as turn_off_robobloq,
+};
+use openrustygb_driver_roccat::{
+    Kind as RoccatKind, PrepareError as RoccatPrepareError, VulcanLed, burst_pro_air_colors,
+    elo_color, horde_colors, kone_aimo_colors, kone_pro_air_direct, kone_xp_direct, kova_colors,
+    match_detector as match_roccat, mouse_direct, sense_direct, vulcan_colors,
+};
+use openrustygb_driver_royuan_keyboard::{
+    FEATURE_REPORT_LEN as ROYUAN_REPORT_LEN, apply_direct as apply_royuan_direct,
+    match_model as match_royuan, matches as matches_royuan,
+};
+use openrustygb_driver_sapphire_gpu::{
+    Protocol as SapphireProtocol, address as sapphire_address, match_pci as match_sapphire,
+    v1_color_writes as sapphire_v1_color, v1_mode as sapphire_v1_mode,
+    v1_mode_writes as sapphire_v1_mode_writes, v3_color_writes as sapphire_v3_color,
+    v3_mode as sapphire_v3_mode, v3_mode_writes as sapphire_v3_mode_writes,
+};
 use openrustygb_driver_sayodevice_e1::{
     ApplyError as SayoApplyError, InvalidSpeed as SayoInvalidSpeed, MATCH as SAYO_MATCH,
     ModeTransaction as SayoModeTransaction, REPORT_LEN as SAYO_REPORT_LEN,
     SaveTransaction as SayoSaveTransaction, SayoMode, matches as matches_sayo,
+};
+use openrustygb_driver_seagate::{
+    matches_inquiry as seagate_matches, mode_from_name as seagate_mode_name, plan as plan_seagate,
+};
+use openrustygb_driver_sinowealth::{
+    DETECTORS as SINOWEALTH_DETECTORS, GMOW_REPORT_LEN as SINOWEALTH_GMOW_REPORT_LEN,
+    KEYBOARD_10C_REPORT_LEN as SINOWEALTH_KEYBOARD_10C_REPORT_LEN,
+    KEYBOARD90_REPORT_LEN as SINOWEALTH_KEYBOARD90_REPORT_LEN,
+    MOUSE_REPORT_LEN as SINOWEALTH_MOUSE_REPORT_LEN, Model as SinowealthModel,
+    XENON_DATA_LEN as SINOWEALTH_XENON_DATA_LEN, ZET_REPORT_LEN as SINOWEALTH_ZET_REPORT_LEN,
+    apply_gmow as apply_sinowealth_gmow, apply_keyboard10c as apply_sinowealth_keyboard10c,
+    apply_keyboard90 as apply_sinowealth_keyboard90, apply_mouse as apply_sinowealth_mouse,
+    apply_zet as apply_sinowealth_zet, matches as matches_sinowealth,
+    xenon_direct_reports as sinowealth_xenon_reports,
+};
+use openrustygb_driver_skydimo_serial::{
+    BAUD_RATE as SKYDIMO_SERIAL_BAUD_RATE, USB_PRODUCT_ID as SKYDIMO_SERIAL_PID,
+    USB_VENDOR_ID as SKYDIMO_SERIAL_VID, apply_frame as apply_skydimo_serial_frame,
+    identify as identify_skydimo_serial, model as skydimo_serial_model,
 };
 use openrustygb_driver_skydimo_sk0902::{
     FrameTransaction as SkydimoFrameTransaction, InvalidColorCount as SkydimoInvalidColorCount,
@@ -209,10 +986,40 @@ use openrustygb_driver_skyloong_gk104_pro::{
     MATCH as SKYLOONG_MATCH, OUTPUT_REPORT_LEN as SKYLOONG_REPORT_LEN,
     Shutdown as SkyloongShutdown, matches as matches_skyloong,
 };
+use openrustygb_driver_sony_gamepad::{
+    BLUETOOTH_REPORT_LEN as SONY_REPORT_LEN, Connection as SonyConnection,
+    Ds4ColorTransaction as SonyDs4Transaction,
+    DualSenseColorTransaction as SonyDualSenseTransaction, DualSenseMode as SonyDualSenseMode,
+    InvalidDualSenseSettings as SonyInvalidSettings, SonyModel, detect_ds4_connection,
+    match_model as match_sony, matcher_for_endpoint as sony_matcher_for_endpoint,
+};
+use openrustygb_driver_srgbmods::{
+    DeviceKind as SrgbDeviceKind, InvalidColorCount as SrgbInvalidColorCount,
+    OUTPUT_REPORT_LEN as SRGBMODS_REPORT_LEN, PICO_MATCH as SRGBMODS_PICO_MATCH,
+    PicoDirectTransaction as SrgbPicoDirectTransaction, PicoTransactionError as SrgbPicoError,
+    V1_MATCH as SRGBMODS_V1_MATCH, V1DirectTransaction as SrgbV1DirectTransaction,
+    V1HardwareTransaction, V1Mode as SrgbV1Mode, detector_name as srgbmods_detector_name,
+    match_device as match_srgbmods,
+};
+use openrustygb_driver_steelseries::{
+    Color32 as SteelColor32, Kind as SteelKind, aerox_wireless_color, aerox_wireless_from_product,
+    aerox_wireless_save, aerox3_color, aerox3_save, aerox5_color, aerox5_save, apex_direct,
+    apex_m_direct, apex_quirk as steel_apex_quirk, apex8_color, arctis5_color,
+    match_detector as match_steelseries, nova3_direct, nova3_save, old_apex_zones, qck_colors,
+    rival_color, rival_save, rival3_color, rival5_direct, rival600_color, rival650_color,
+    rival700_color, sensei_color, sensei_save, siberia_color, tzone_color, tzone_save,
+};
 use openrustygb_driver_tecknet_m008::{
     FEATURE_REPORT_LEN as TECKNET_REPORT_LEN, InvalidSpeed as TecknetInvalidSpeed,
     MATCH as TECKNET_MATCH, ModeColorTransaction as TecknetTransaction, TecknetMode,
     matches as matches_tecknet,
+};
+use openrustygb_driver_tforce_xtreem::{
+    COLOR_NONE as XTREEM_COLOR_NONE, COLOR_PER_LED as XTREEM_COLOR_PER_LED,
+    COLOR_RANDOM as XTREEM_COLOR_RANDOM, REMAP_ADDRESS as XTREEM_REMAP,
+    direct_colors as xtreem_direct, dram_smbus as xtreem_dram, effect_colors as xtreem_effect,
+    mode_from_name as xtreem_mode, mode_update as xtreem_mode_update,
+    module_address as xtreem_module,
 };
 use openrustygb_driver_thermaltake_poseidon_z_rgb::{
     DirectColorTransaction as PoseidonDirectTransaction, Direction as PoseidonDirection,
@@ -221,13 +1028,64 @@ use openrustygb_driver_thermaltake_poseidon_z_rgb::{
     ModeTransaction as PoseidonModeTransaction, PoseidonMode,
     ProfileColorTransaction as PoseidonProfileTransaction, matches as matches_poseidon,
 };
+use openrustygb_driver_thermaltake_riing::{
+    CHANNELS as RIING_CHANNELS, LEGACY_REPORT_LEN as RIING_LEGACY_REPORT_LEN,
+    LEGACY_TIMEOUT_MS as RIING_LEGACY_TIMEOUT_MS, LegacyMode as RiingLegacyMode,
+    LegacySettings as RiingLegacySettings, Protocol as RiingProtocol,
+    QUAD_REPORT_LEN as RIING_QUAD_REPORT_LEN, QUAD_TRIO_TIMEOUT_MS as RIING_QUAD_TRIO_TIMEOUT_MS,
+    TRIO_REPORT_LEN as RIING_TRIO_REPORT_LEN, apply_legacy as apply_riing_legacy,
+    apply_quad as apply_riing_quad, apply_trio as apply_riing_trio, initialize as initialize_riing,
+    legacy_report as riing_legacy_report, match_model as match_riing, matcher as riing_matcher,
+    quad_report as riing_quad_report, trio_reports as riing_trio_reports,
+};
 use openrustygb_driver_thingm_blink1_mk2::{
     BlinkMode, FEATURE_REPORT_LEN as THINGM_REPORT_LEN, MATCH as THINGM_MATCH,
     ModeTransaction as ThingMModeTransaction, matches as matches_thingm,
 };
+use openrustygb_driver_thrustmaster_sol::{
+    INTERFACE as THRUSTMASTER_SOL_INTERFACE, LED_COUNT as THRUSTMASTER_SOL_LED_COUNT,
+    apply_colors as apply_thrustmaster_sol, match_product as match_thrustmaster_sol,
+    matches as matches_thrustmaster_sol, save_colors as save_thrustmaster_sol,
+};
+use openrustygb_driver_trust_gxt::{
+    GXT114_MATCH as TRUST_GXT114_MATCH, GXT114_REPORT_LEN as TRUST_GXT114_REPORT_LEN,
+    GXT180_MATCH as TRUST_GXT180_MATCH, GXT180_REPORT_LEN as TRUST_GXT180_REPORT_LEN, Gxt114Mode,
+    Gxt114Probe, Gxt114Transaction, Gxt180Mode, Gxt180Transaction, TrustModel,
+    match_model as match_trust,
+};
 use openrustygb_driver_valkyrie_vk99::{
     DirectColorTransaction as ValkyrieColorTransaction, FEATURE_REPORT_LEN as VALKYRIE_REPORT_LEN,
     InvalidColorCount as ValkyrieInvalidColorCount, ValkyrieModel, match_model as match_valkyrie,
+};
+use openrustygb_driver_valve_steam_machine::{
+    SYSFS_LEDS_CLASS as VALVE_STEAM_SYSFS, apply_colors as apply_valve_steam,
+    discover as discover_valve_steam,
+};
+use openrustygb_driver_viewsonic_monitor::{
+    Protocol as ViewSonicProtocol, QC_REPORT_LEN as VIEWSONIC_QC_REPORT_LEN,
+    QG_REPORT_LEN as VIEWSONIC_QG_REPORT_LEN, QcMode as ViewSonicQcMode,
+    QcModeTransaction as ViewSonicQcTransaction, QgMode as ViewSonicQgMode,
+    QgModeTransaction as ViewSonicQgTransaction, match_model as match_viewsonic_monitor,
+};
+use openrustygb_driver_winbond_gaming_keyboard::{
+    DirectTransaction as WinbondDirectTransaction, Direction as WinbondDirection,
+    MATCH as WINBOND_MATCH, ModeColors as WinbondModeColors,
+    ModeTransaction as WinbondModeTransaction, REPORT_LEN as WINBOND_REPORT_LEN, WinbondMode,
+    WinbondModel, matches as matches_winbond, query_device_info as query_winbond_info,
+};
+use openrustygb_driver_witmod_keyboard::{
+    DirectTransaction as WitmodDirectTransaction, Direction as WitmodDirection,
+    FULL_LED_COUNT as WITMOD_FULL_LED_COUNT, MATCH as WITMOD_MATCH, ModeColors as WitmodModeColors,
+    ModeTransaction as WitmodModeTransaction, REPORT_LEN as WITMOD_REPORT_LEN,
+    TKL_LED_COUNT as WITMOD_TKL_LED_COUNT, WitmodMode, WitmodModel, matches as matches_witmod,
+    query_device_info as query_witmod_info,
+};
+use openrustygb_driver_wooting_keyboard::{
+    COLOR_INIT_DELAY, V3_REPORT_LEN as WOOTING_MAX_REPORT_LEN, WootingProtocol,
+    claim as claim_wooting, color_init_report as wooting_color_init,
+    direct_framebuffer as wooting_framebuffer, matches as matches_wooting,
+    v1_direct_reports as wooting_v1, v2_direct_report as wooting_v2,
+    v3_direct_report as wooting_v3,
 };
 use openrustygb_driver_wushi_l50::{
     Direction as WushiDirection, InvalidSettings as WushiInvalidSettings,
@@ -241,58 +1099,476 @@ use openrustygb_driver_xpg_summoner::{
     OUTPUT_REPORT_LEN as XPG_SUMMONER_REPORT_LEN, Shutdown as XpgSummonerShutdown,
     matches as matches_xpg_summoner,
 };
+use openrustygb_driver_yeelight::{
+    CONTROL_PORT as YEELIGHT_CONTROL_PORT, ColorCommand as YeelightColorCommand,
+    ConfiguredDevice as YeelightDevice, MUSIC_PORT_START as YEELIGHT_MUSIC_PORT_START,
+    MusicModeCommand as YeelightMusicModeCommand, PowerOnCommand as YeelightPowerOnCommand,
+};
+use openrustygb_driver_zalman_z_sync::{
+    Effect as ZalmanEffect, REPORT_LEN as ZALMAN_REPORT_LEN, apply_packets as apply_zalman_packets,
+    direct_packets as zalman_direct_packets, effect_packets as zalman_effect_packets,
+    matcher as zalman_matcher, matches as matches_zalman, read_firmware as read_zalman_firmware,
+};
+use openrustygb_driver_zet_keyboard::{
+    CustomTransaction as ZetCustomTransaction, EffectTransaction as ZetEffectTransaction,
+    LED_COUNT as ZET_LED_COUNT, MATCH as ZET_MATCH, ModeColor as ZetModeColor,
+    REPORT_LEN as ZET_REPORT_LEN, ZetMode, matches as matches_zet,
+};
+use openrustygb_driver_zotac_blackwell_gpu::{
+    ADDRESS as ZOTAC_BLACKWELL_ADDRESS, Apply as ZotacBlackwellApply,
+    match_detector as match_zotac_blackwell, mode_from_name as zotac_blackwell_mode,
+    update_all as zotac_blackwell_all, update_zone as zotac_blackwell_zone,
+    zone_names as zotac_blackwell_zones,
+};
+use openrustygb_driver_zotac_turing_gpu::{
+    I2C_ADDRESS as ZOTAC_TURING_ADDRESS, LED_COUNT as ZOTAC_TURING_LED_COUNT,
+    Mode as ZotacTuringMode, PciIds as ZotacTuringPciIds, match_detector as match_zotac_turing,
+    mode_packet as zotac_turing_packet,
+};
+use openrustygb_driver_zotac_v2_gpu::{
+    ADDRESS as ZOTAC_V2_ADDRESS, config_for as zotac_v2_config, match_pci as match_zotac_v2,
+    mode_from_name as zotac_v2_mode, update_mode as zotac_v2_update,
+};
 use openrustygb_runtime::{CommandOutcome, ControllerActor, ControllerBackend};
-use openrustygb_transport_hid::{HidInventory, HidOutput, HidTransportError};
+use openrustygb_transport_hid::{
+    HidInventory, HidOutput, HidTransportError, REPORT_DESCRIPTOR_MAX_LEN,
+};
+use openrustygb_transport_serial::{
+    NamedSerialConnection, SerialConfig, SerialConnection, SerialInventory, SerialTransportError,
+    StopBits,
+};
+use openrustygb_transport_usb::{UsbIdentity, UsbInterrupt, enumerate as enumerate_usb};
+
+const USAGE_PRINTERS: &[fn()] = &[
+    print_usage,
+    print_hyperx_mouse_usage,
+    print_skyloong_usage,
+    print_anne_pro_2_usage,
+    print_ionico_usage,
+    print_xpg_summoner_usage,
+    print_ducky_usage,
+    print_cherry_usage,
+    print_poseidon_usage,
+    print_riing_usage,
+    print_mintaka_usage,
+    print_mnt_usage,
+    print_fnatic_usage,
+    print_corsair_hydro_platinum_usage,
+    print_realtek_bridge_usage,
+    print_aorus_laptop_usage,
+    print_ambx_usage,
+    print_hydro2_usage,
+    print_hydro_usage,
+    print_holtek_usage,
+    print_gaizonggai_usage,
+    print_wooting_usage,
+    print_xg6_usage,
+    print_ae5_usage,
+    print_icue_link_usage,
+    print_lighting_node_usage,
+    print_lamp_array_usage,
+    print_hyte_mousemat_usage,
+    print_thrustmaster_sol_usage,
+    print_valve_steam_usage,
+    print_commander_core_usage,
+    print_hue2_usage,
+    print_light_salt_usage,
+    print_alienware_usage,
+    print_clevo_keyboard_usage,
+    print_msi_monitor_usage,
+    print_mountain_keyboard_usage,
+    print_royuan_keyboard_usage,
+    print_alienware_keyboard_usage,
+    print_evision_keyboard_usage,
+    print_evga_usb_usage,
+    print_corsair_peripheral_v2_usage,
+    print_corsair_peripheral_usage,
+    print_hyperx_keyboard_usage,
+    print_sinowealth_usage,
+    print_fusion2_usb_usage,
+    print_fusion2_dram_usage,
+    print_fusion_smbus_usage,
+    print_fusion_gpu_usage,
+    print_gigabyte_superio_usage,
+    print_seagate_usage,
+    print_debug_usage,
+    print_lenovo_usb_usage,
+    print_cooler_master_usage,
+    print_qmk_usage,
+    print_palit_usage,
+    print_colorful_usage,
+    print_colorful_turing_usage,
+    print_manli_usage,
+    print_vengeance_usage,
+    print_evga_pascal_usage,
+    print_evga_acx30_usage,
+    print_evga_gp102_usage,
+    print_zotac_turing_usage,
+    print_viper_steel_usage,
+    print_pny_lovelace_usage,
+    print_msi_rgb_usage,
+    print_pny_gpu_usage,
+    print_pny_epic_usage,
+    print_aura_core_usage,
+    print_aura_gpu_usage,
+    print_alienware_monitor_usage,
+    print_msi_keyboard_usage,
+    print_keyrox_usage,
+    print_valkyrie_usage,
+    print_msi_laptop_usage,
+    print_msi_vigor_usage,
+    print_zet_usage,
+    print_nzxt_hue1_usage,
+    print_jginyue_usage,
+    print_jginyue_v2_usage,
+    print_asrock_polychrome_usage,
+    print_keychron_usage,
+    print_omen_usage,
+    print_omen_laptop_usage,
+    print_nvidia_illumination_usage,
+    print_crucial_usage,
+    print_evga_turing_usage,
+    print_zotac_blackwell_usage,
+    print_fusion2_gpu_usage,
+    print_gainward_usage,
+    print_fusion2_smbus_usage,
+    print_patriot_viper_usage,
+    print_hyperx_dram_usage,
+    print_zotac_v2_usage,
+    print_galax_usage,
+    print_fusion2_blackwell_usage,
+    print_tforce_xtreem_usage,
+    print_sapphire_usage,
+    print_asus_tuf_usage,
+    print_philips_hue_usage,
+    print_evga_ampere_usage,
+    print_powercolor_usage,
+    print_corsair_dram_usage,
+    print_kingston_fury_usage,
+    print_msi_gpu_usage,
+    print_asrock_smbus_usage,
+    print_ene_smbus_usage,
+    print_msi_motherboard_usage,
+    print_roccat_usage,
+    print_steelseries_usage,
+    print_lianli_usage,
+    print_aura_usb_usage,
+    print_razer_usage,
+    print_logitech_usage,
+    print_acer_usage,
+    print_aoc_keyboard_usage,
+    print_lenovo_usage,
+    print_sony_usage,
+    print_elgato_key_light_usage,
+    print_elgato_light_strip_usage,
+    print_kasa_usage,
+    print_govee_usage,
+    print_lifx_usage,
+    print_nanoleaf_usage,
+    print_philips_wiz_usage,
+    print_espurna_usage,
+    print_e131_usage,
+    print_ddp_usage,
+    print_dygma_raise_usage,
+    print_cryorig_usage,
+    print_trust_usage,
+    print_cougar_usage,
+    print_asus_legacy_usage,
+    print_witmod_usage,
+    print_winbond_usage,
+    print_arctic_usage,
+    print_blinkytape_usage,
+    print_hyte_nexus_usage,
+    print_hue_plus_usage,
+    print_kraken_usage,
+    print_zalman_usage,
+    print_dmx_usage,
+    print_drgb_usage,
+    print_yeelight_usage,
+    print_linux_led_usage,
+    print_led_strip_usage,
+    print_skydimo_serial_usage,
+    print_fan_bus_usage,
+    print_oks_usage,
+    print_nollie_usage,
+];
+
+/// Arguments can hold API keys and tokens, so this never repeats them.
+const UNRECOGNIZED_COMMAND: &str = "unrecognized command, missing confirmation flag, or wrong arguments; run openrustygb --help for usage";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if let Some(result) = dispatch_probe(&args) {
-        return result;
+    let args: Vec<String> = env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| "arguments must be valid Unicode")?;
+    #[cfg(target_os = "macos")]
+    if env::current_exe().is_ok_and(|path| desktop::bundle_launch(&path, &args)) {
+        return desktop::launch(None);
     }
-    if dispatch_write(&args)? {
-        return Ok(());
-    }
-    print_usage();
-    print_skyloong_usage();
-    print_anne_pro_2_usage();
-    print_ionico_usage();
-    print_xpg_summoner_usage();
-    print_ducky_usage();
-    print_poseidon_usage();
-    print_keyrox_usage();
-    print_valkyrie_usage();
-    print_msi_laptop_usage();
-    print_omen_usage();
-    print_acer_usage();
-    print_aoc_keyboard_usage();
-    Ok(())
+    run(&args)
 }
 
+fn print_all_commands() {
+    eprintln!(
+        "  openrustygb --gui --smoke-test (open and close the desktop without hardware or profile access)"
+    );
+    eprintln!(
+        "Local commands:\n  openrustygb list-profiles\n  openrustygb save-color-profile NAME RRGGBB (new file only)\n  openrustygb save-lighting-profile NAME RRGGBB solid|breathe|spectrum BRIGHTNESS PERIOD_MS\n  openrustygb show-color-profile NAME\n  openrustygb show-lighting-profile NAME\n  openrustygb preview-profile --confirm-reversible-write NAME\n  openrustygb --server [--server-port PORT] [--virtual | --preview-once --confirm-reversible-write]\n    Localhost only. Default discovery refuses writes.\n    --virtual exposes saved profile names and colors to local clients without using hardware.\n    --preview-once allows the first local color request within 30 seconds to preview for three seconds."
+    );
+    eprintln!("{}", december_linux::USAGE);
+    eprintln!("{}", december_audio::USAGE);
+    eprintln!("{}", december_input::USAGE);
+    eprintln!("{}", december_msi::USAGE);
+    eprintln!("{}", effects::USAGE);
+    for print in USAGE_PRINTERS {
+        print();
+    }
+}
+
+fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        print_all_commands();
+        return Ok(());
+    }
+    match args {
+        [command] if command == "list-profiles" => {
+            use std::io::Write;
+            let mut stdout = io::BufWriter::new(io::stdout().lock());
+            for name in profiles::list()? {
+                writeln!(stdout, "{name}")?;
+            }
+            stdout.flush()?;
+            return Ok(());
+        }
+        [command, name, color] if command == "save-color-profile" => {
+            let Rgb8 { r, g, b } = parse_rgb(color)?;
+            profiles::save(name, Lighting::solid([r, g, b]))?;
+            println!("Saved a new color profile. No device was changed.");
+            return Ok(());
+        }
+        [command, name] if command == "show-color-profile" => {
+            let [r, g, b] = profiles::load(name)?;
+            println!("#{r:02X}{g:02X}{b:02X}");
+            return Ok(());
+        }
+        [command, name, color, effect, brightness, period]
+            if command == "save-lighting-profile" =>
+        {
+            let Rgb8 { r, g, b } = parse_rgb(color)?;
+            profiles::save(
+                name,
+                Lighting {
+                    color: [r, g, b],
+                    effect: profiles::effect(effect)?,
+                    brightness: brightness.parse()?,
+                    period_ms: period.parse()?,
+                },
+            )?;
+            println!("Saved a new lighting profile. No device was changed.");
+            return Ok(());
+        }
+        [command, name] if command == "show-lighting-profile" => {
+            let light = profiles::load_lighting(name)?;
+            let [r, g, b] = light.color;
+            println!(
+                "#{r:02X}{g:02X}{b:02X} {} {}% {} ms",
+                profiles::effect_name(light.effect),
+                light.brightness,
+                light.period_ms
+            );
+            return Ok(());
+        }
+        [command, flag, name]
+            if command == "preview-profile" && flag == "--confirm-reversible-write" =>
+        {
+            let light = profiles::load_lighting(name)?;
+            let frames = write_lighting(light, Haste2Mode::Preview, None)?;
+            println!("Sent {frames} Haste 2 preview frames. No settings saved on the mouse.");
+            return Ok(());
+        }
+        [command, options @ ..] if command == "--server" => {
+            let (port, mode) = server_options(options)?;
+            return sdk_server::serve(port, mode).map_err(Into::into);
+        }
+        _ => {}
+    }
+    if let Some(result) = effects::dispatch(args) {
+        return result;
+    }
+    if let Some(result) = december_linux::dispatch(args) {
+        return result;
+    }
+    if let Some(result) = december_audio::dispatch(args) {
+        return result;
+    }
+    if let Some(result) = december_input::dispatch(args) {
+        return result;
+    }
+    if let Some(result) = december_msi::dispatch(args) {
+        return result;
+    }
+    if let Some(result) = dispatch_probe(args) {
+        return result;
+    }
+    if dispatch_write(args)? {
+        return Ok(());
+    }
+    Err(UNRECOGNIZED_COMMAND.into())
+}
+
+fn server_options(options: &[String]) -> Result<(u16, sdk_server::Mode), Box<dyn Error>> {
+    let mut args = options.iter().map(String::as_str);
+    let mut port = None;
+    let mut mode = None;
+    while let Some(arg) = args.next() {
+        match arg {
+            "--server-port" if port.is_none() => {
+                port = Some(args.next().ok_or("Missing SDK port.")?.parse()?);
+            }
+            "--virtual" if mode.is_none() => mode = Some(sdk_server::Mode::Virtual),
+            "--preview-once"
+                if mode.is_none() && args.next() == Some("--confirm-reversible-write") =>
+            {
+                mode = Some(sdk_server::Mode::PreviewOnce);
+            }
+            _ => return Err(UNRECOGNIZED_COMMAND.into()),
+        }
+    }
+    Ok((
+        port.unwrap_or(6742),
+        mode.unwrap_or(sdk_server::Mode::Discovery),
+    ))
+}
+
+#[allow(clippy::too_many_lines)]
 fn dispatch_probe(args: &[String]) -> Option<Result<(), Box<dyn Error>>> {
     match args {
         [] => Some(probe()),
+        [command] if command == "--gui" => Some(desktop::launch(None)),
+        [command, flag] if command == "--gui" && flag == "--smoke-test" => {
+            Some(openrustygb_ui::check_desktop().map_err(Into::into))
+        }
+        [command, flag, directory] if command == "--gui" && flag == "--plugins" => {
+            Some(desktop::launch(Some(Path::new(directory))))
+        }
+        [command] if command == "probe-a4tech-bloody" => Some(probe_a4tech_bloody()),
         [command] if command == "probe-aoc-keyboard" => Some(probe_aoc_keyboard()),
+        [command] if command == "probe-asus-legacy-usb" => Some(probe_asus_legacy_usb()),
+        [command] if command == "probe-witmod-keyboard" => Some(probe_witmod_keyboard()),
+        [command] if command == "probe-winbond-keyboard" => Some(probe_winbond_keyboard()),
+        [command] if command == "probe-lenovo-motherboard" => Some(probe_lenovo()),
+        [command] if command == "probe-sony-gamepad" => Some(probe_sony_gamepad()),
+        [command] if command == "probe-lg-monitor" => Some(probe_lg_monitor()),
         [command] if command == "probe-aoc-amm700" => Some(probe_aoc()),
         [command] if command == "probe-acer-nitro-hid" => Some(probe_acer()),
         [command] if command == "probe-aoc-gm500" => Some(probe_aoc_mouse()),
         [command] if command == "probe-anne-pro-2" => Some(probe_anne_pro_2()),
         [command] if command == "probe-asus-monitor" => Some(probe_asus_monitor()),
         [command] if command == "probe-clevo-lightbar" => Some(probe_clevo()),
+        [command] if command == "probe-trust" => Some(probe_trust()),
+        [command] if command == "probe-cougar" => Some(probe_cougar()),
+        [command] if command == "probe-arctic-rgb" => Some(probe_arctic()),
+        [command] if command == "probe-blinkytape" => Some(probe_blinkytape()),
+        [command] if command == "probe-nzxt-hue-plus" => Some(probe_hue_plus()),
+        [command] if command == "probe-nzxt-kraken" => Some(probe_kraken()),
+        [command] if command == "probe-zalman-z-sync" => Some(probe_zalman()),
+        [command, specs @ ..] if command == "probe-dmx" && !specs.is_empty() => {
+            Some(probe_dmx(specs))
+        }
+        [command] if command == "probe-drgb" => Some(probe_drgb()),
+        [command] if command == "probe-cryorig-h7-quad-lumi" => Some(probe_cryorig()),
         [command] if command == "probe-areson" => Some(probe_areson()),
         [command] if command == "probe-redragon" => Some(probe_redragon()),
+        [command] if command == "probe-robobloq-light-strip" => Some(probe_robobloq()),
         [command] if command == "probe-haste2" => Some(probe()),
+        [command] if command == "probe-hyperx-mouse" => Some(probe_hyperx_mouse()),
         [command] if command == "probe-dream-cheeky" => Some(probe_dream()),
         [command] if command == "probe-ducky" => Some(probe_ducky()),
+        [command] if command == "probe-cherry-keyboard" => Some(probe_cherry()),
+        [command] if command == "probe-das-keyboard" => Some(probe_das_keyboard()),
         [command] if command == "probe-poseidon-z-rgb" => Some(probe_poseidon()),
+        [command] if command == "probe-thermaltake-riing" => Some(probe_riing()),
+        [command] if command == "probe-mintaka-keyboard" => Some(probe_mintaka()),
+        [command] if command == "probe-mnt-keyboard" => Some(probe_mnt()),
+        [command] if command == "probe-fnatic-streak" => Some(probe_fnatic()),
+        [command] if command == "probe-corsair-hydro-platinum" => {
+            Some(probe_corsair_hydro_platinum())
+        }
+        [command] if command == "probe-oks-keyboard" => Some(probe_oks()),
+        [command] if command == "probe-nollie" => Some(probe_nollie()),
         [command] if command == "probe-keyrox" => Some(probe_keyrox()),
         [command] if command == "probe-valkyrie-vk99" => Some(probe_valkyrie()),
+        [command] if command == "probe-viewsonic-monitor" => Some(probe_viewsonic_monitor()),
+        [command, ip, host_ip, mode] if command == "probe-yeelight" => {
+            Some(probe_yeelight(ip, host_ip, mode))
+        }
         [command] if command == "probe-msi-laptop" => Some(probe_msi_laptop()),
         [command] if command == "probe-hp-omen-30l" => Some(probe_omen()),
+        [command] if command == "probe-hp-omen-laptop" => Some({
+            probe_omen_laptop();
+            Ok(())
+        }),
         [command] if command == "probe-ek-loop-connect" => Some(probe_ek()),
+        [
+            command,
+            destination,
+            start_universe,
+            start_channel,
+            universe_size,
+            led_count,
+        ] if command == "probe-e131" => Some(probe_e131(
+            destination,
+            start_universe,
+            start_channel,
+            universe_size,
+            led_count,
+        )),
+        [command, host, port, led_count] if command == "probe-ddp" => {
+            Some(probe_ddp(host, port, led_count))
+        }
+        [command] if command == "probe-dygma-raise" => Some(probe_dygma_raise()),
+        [command] if command == "probe-hyte-nexus" => Some(probe_hyte_nexus()),
         [command] if command == "probe-dark-project" => Some(probe_dark_project()),
+        [command] if command == "probe-edifier-halo" => Some(probe_edifier_halo()),
         [command] if command == "probe-stream-deck" => Some(probe_stream_deck()),
+        [command, ip] if command == "probe-elgato-key-light" => {
+            probe_elgato_key_light(ip);
+            Some(Ok(()))
+        }
+        [command, ip] if command == "probe-elgato-light-strip" => {
+            probe_elgato_light_strip(ip);
+            Some(Ok(()))
+        }
+        [command, ip, name] if command == "probe-kasa-smart" => {
+            probe_kasa(ip, name);
+            Some(Ok(()))
+        }
+        [command, ip] if command == "probe-govee" => {
+            probe_govee(ip);
+            Some(Ok(()))
+        }
+        [command, ip, name, mode] if command == "probe-lifx" => Some(probe_lifx(ip, name, mode)),
+        [command, address, port, auth_token] if command == "probe-nanoleaf" => {
+            Some(probe_nanoleaf(address, port, auth_token))
+        }
+        [command, ip, cool, warm, strategy] if command == "probe-philips-wiz" => {
+            Some(probe_philips_wiz(ip, cool, warm, strategy))
+        }
+        [command, host, port, api_key] if command == "probe-espurna" => {
+            Some(probe_espurna(host, port, api_key))
+        }
+        [command, name, red_path, green_path, blue_path, rgb_path]
+            if command == "probe-linux-led" =>
+        {
+            probe_linux_led(name, red_path, green_path, blue_path, rgb_path);
+            Some(Ok(()))
+        }
+        [command] if command == "probe-led-strip" => Some(probe_led_strip()),
         [command] if command == "probe-sayo" => Some(probe_sayo()),
         [command] if command == "probe-skydimo" => Some(probe_skydimo()),
+        [command] if command == "probe-skydimo-serial" => Some(probe_skydimo_serial()),
+        [command, port] if command == "probe-fanbus" => Some(probe_fan_bus(port)),
         [command] if command == "probe-wushi" => Some(probe_wushi()),
         [command] if command == "probe-gamesir" => Some(probe_gamesir()),
         [command] if command == "probe-glorious-model-i" => Some(probe_glorious()),
@@ -301,7 +1577,87 @@ fn dispatch_probe(args: &[String]) -> Option<Result<(), Box<dyn Error>>> {
         [command] if command == "probe-skyloong-gk104-pro" => Some(probe_skyloong()),
         [command] if command == "probe-aorus-m2" => Some(probe_aorus()),
         [command] if command == "probe-aorus-case" => Some(probe_aorus_case()),
+        [command] if command == "probe-amd-wraith-prism" => Some(probe_amd_wraith()),
+        [command] if command == "probe-aorus-atc800" => Some(probe_atc800()),
+        [command] if command == "probe-gigabyte-castor3" => Some(probe_castor3()),
+        [command] if command == "probe-realtek-argb" => Some(probe_realtek_argb()),
+        [command] if command == "probe-realtek-bridge" => Some(probe_realtek_bridge()),
+        [command] if command == "probe-aorus-laptop" => Some(probe_aorus_laptop()),
+        [command] if command == "probe-ambx" => Some(probe_ambx()),
+        [command] if command == "probe-corsair-hydro2" => Some(probe_hydro2()),
+        [command] if command == "probe-corsair-hydro" => Some(probe_hydro()),
+        [command] if command == "probe-holtek" => Some(probe_holtek()),
+        [command] if command == "probe-gaizonggai" => Some(probe_gaizonggai()),
+        [command] if command == "probe-wooting" => Some(probe_wooting()),
+        [command] if command == "probe-creative-xg6" => Some(probe_xg6()),
+        [command] if command == "probe-creative-ae5" => Some(probe_ae5()),
+        [command] if command == "probe-corsair-icue-link" => Some(probe_icue_link()),
+        [command] if command == "probe-corsair-lighting-node" => Some(probe_lighting_node()),
+        [command] if command == "probe-hid-lamp-array" => Some(probe_lamp_array()),
+        [command] if command == "probe-hyte-mousemat" => Some(probe_hyte_mousemat()),
+        [command] if command == "probe-thrustmaster-sol" => Some(probe_thrustmaster_sol()),
+        [command] if command == "probe-valve-steam-machine" => Some(probe_valve_steam()),
+        [command] if command == "probe-corsair-commander-core" => Some(probe_commander_core()),
+        [command] if command == "probe-nzxt-hue2" => Some(probe_hue2()),
+        [command] if command == "probe-light-salt" => Some(probe_light_salt()),
+        [command] if command == "probe-alienware" => Some(probe_alienware()),
+        [command] if command == "probe-clevo-keyboard" => Some(probe_clevo_keyboard()),
+        [command] if command == "probe-msi-monitor" => Some(probe_msi_monitor()),
+        [command] if command == "probe-mountain-keyboard" => Some(probe_mountain_keyboard()),
+        [command] if command == "probe-royuan-keyboard" => Some(probe_royuan_keyboard()),
+        [command] if command == "probe-alienware-keyboard" => Some(probe_alienware_keyboard()),
+        [command] if command == "probe-evision-keyboard" => Some(probe_evision_keyboard()),
+        [command] if command == "probe-evga-usb" => Some(probe_evga_usb()),
+        [command] if command == "probe-corsair-peripheral-v2" => Some(probe_corsair_v2()),
+        [command] if command == "probe-corsair-peripheral" => Some(probe_corsair_v1()),
+        [command] if command == "probe-hyperx-keyboard" => Some(probe_hyperx_keyboard()),
+        [command] if command == "probe-sinowealth" => Some(probe_sinowealth()),
+        [command] if command == "probe-gigabyte-fusion2-usb" => Some(probe_fusion2_usb()),
+        [command] if command == "probe-gigabyte-fusion2-dram" => Some(probe_fusion2_dram()),
+        [command] if command == "probe-gigabyte-fusion" => Some(probe_fusion_smbus()),
+        [command] if command == "probe-gigabyte-fusion-gpu" => Some(probe_fusion_gpu()),
+        [command] if command == "probe-gigabyte-superio" => Some({
+            probe_gigabyte_superio();
+            Ok(())
+        }),
+        [command] if command == "probe-seagate" => Some({
+            probe_seagate();
+            Ok(())
+        }),
+        [command] if command == "probe-debug" => Some(probe_debug(None)),
+        [command, path] if command == "probe-debug" => Some(probe_debug(Some(path))),
+        [command] if command == "probe-lenovo-usb" => Some(probe_lenovo_usb()),
+        [command] if command == "probe-cooler-master" => Some(probe_cooler_master()),
+        [command] if command == "probe-qmk" => Some(probe_qmk()),
+        [command] if command == "probe-palit-gpu" => Some(probe_palit()),
+        [command] if command == "probe-colorful-gpu" => Some(probe_colorful()),
+        [command] if command == "probe-colorful-turing" => Some(probe_colorful_turing()),
+        [command] if command == "probe-manli-gpu" => Some(probe_manli_gpu()),
+        [command] if command == "probe-corsair-vengeance" => Some({
+            probe_vengeance();
+            Ok(())
+        }),
+        [command] if command == "probe-evga-pascal" => Some(probe_evga_pascal()),
+        [command] if command == "probe-evga-acx30" => Some(probe_evga_acx30()),
+        [command] if command == "probe-evga-gp102" => Some(probe_evga_gp102()),
+        [command] if command == "probe-zotac-turing" => Some(probe_zotac_turing()),
+        [command] if command == "probe-patriot-viper-steel" => Some({
+            probe_viper_steel();
+            Ok(())
+        }),
+        [command] if command == "probe-pny-lovelace" => Some(probe_pny_lovelace()),
+        [command] if command == "probe-msi-rgb" => Some({
+            probe_msi_rgb();
+            Ok(())
+        }),
+        [command] if command == "probe-pny-gpu" => Some(probe_pny_gpu()),
+        [command] if command == "probe-pny-argb-epic-x" => Some(probe_pny_epic()),
+        [command] if command == "probe-asus-aura-core" => Some(probe_aura_core()),
+        [command] if command == "probe-asus-aura-gpu" => Some(probe_aura_gpu()),
+        [command] if command == "probe-alienware-monitor" => Some(probe_alienware_monitor()),
         [command] if command == "probe-hyperx-mousemat" => Some(probe_hyperx_mousemat()),
+        [command] if command == "probe-hyperx-microphone" => Some(probe_hyperx_microphone()),
+        [command] if command == "probe-hyperx-microphone-v2" => Some(probe_hyperx_microphone_v2()),
         [command] if command == "probe-instant-mouse" => Some(probe_instant_mouse()),
         [command] if command == "probe-ionico" => Some(probe_ionico()),
         [command] if command == "probe-xpg-summoner" => Some(probe_xpg_summoner()),
@@ -310,18 +1666,138 @@ fn dispatch_probe(args: &[String]) -> Option<Result<(), Box<dyn Error>>> {
         [command] if command == "probe-lexip" => Some(probe_lexip()),
         [command] if command == "probe-madcatz" => Some(probe_madcatz()),
         [command] if command == "probe-msi-3-zone" => Some(probe_msi()),
+        [command] if command == "probe-msi-vigor-gk30" => Some(probe_msi_vigor()),
+        [command] if command == "probe-msi-keyboard" => Some(probe_msi_keyboard()),
+        [command] if command == "probe-msi-optix" => Some(probe_msi_optix()),
+        [command] if command == "probe-zet-keyboard" => Some(probe_zet()),
         [command] if command == "probe-n5312" => Some(probe_n5312()),
         [command] if command == "probe-nvidia-esa" => Some(probe_nvidia_esa()),
+        [command] if command == "probe-nvidia-illumination" => Some(probe_nvidia_illumination()),
+        [command] if command == "probe-crucial" => Some(probe_crucial()),
+        [command] if command == "probe-evga-turing" => Some(probe_evga_turing()),
+        [command] if command == "probe-zotac-blackwell" => Some(probe_zotac_blackwell()),
+        [command] if command == "probe-gigabyte-fusion2-gpu" => Some(probe_fusion2_gpu()),
+        [command] if command == "probe-gainward-gpu" => Some(probe_gainward()),
+        [command] if command == "probe-gigabyte-fusion2-smbus" => Some(probe_fusion2_smbus()),
+        [command] if command == "probe-patriot-viper" => Some(probe_patriot_viper()),
+        [command] if command == "probe-hyperx-dram" => Some(probe_hyperx_dram()),
+        [command] if command == "probe-zotac-v2" => Some(probe_zotac_v2()),
+        [command] if command == "probe-galax-gpu" => Some(probe_galax()),
+        [command] if command == "probe-gigabyte-fusion2-blackwell" => {
+            Some(probe_fusion2_blackwell())
+        }
+        [command] if command == "probe-tforce-xtreem" => Some(probe_tforce_xtreem()),
+        [command] if command == "probe-sapphire-gpu" => Some(probe_sapphire()),
+        [command] if command == "probe-asus-tuf-laptop" => Some({
+            probe_asus_tuf();
+            Ok(())
+        }),
+        [command] if command == "probe-philips-hue" => Some({
+            probe_philips_hue();
+            Ok(())
+        }),
+        [command] if command == "probe-evga-ampere" => Some({
+            probe_evga_ampere();
+            Ok(())
+        }),
+        [command] if command == "probe-powercolor-gpu" => Some({
+            probe_powercolor();
+            Ok(())
+        }),
+        [command] if command == "probe-corsair-dram" => Some({
+            probe_corsair_dram();
+            Ok(())
+        }),
+        [command] if command == "probe-kingston-fury" => Some({
+            probe_kingston_fury();
+            Ok(())
+        }),
+        [command] if command == "probe-msi-gpu" => Some({
+            probe_msi_gpu();
+            Ok(())
+        }),
+        [command] if command == "probe-asrock-smbus" => Some({
+            probe_asrock_smbus();
+            Ok(())
+        }),
+        [command] if command == "probe-ene-smbus" => Some({
+            probe_ene_smbus();
+            Ok(())
+        }),
+        [command] if command == "probe-msi-motherboard" => Some({
+            probe_msi_motherboard();
+            Ok(())
+        }),
+        [command] if command == "probe-roccat" => Some({
+            probe_roccat();
+            Ok(())
+        }),
+        [command] if command == "probe-steelseries" => Some({
+            probe_steelseries();
+            Ok(())
+        }),
+        [command] if command == "probe-lianli" => Some({
+            probe_lianli();
+            Ok(())
+        }),
+        [command] if command == "probe-aura-usb" => Some({
+            probe_aura_usb();
+            Ok(())
+        }),
+        [command] if command == "probe-razer" => Some({
+            probe_razer();
+            Ok(())
+        }),
+        [command] if command == "probe-logitech" => Some({
+            probe_logitech();
+            Ok(())
+        }),
         [command] if command == "probe-nzxt-lift" => Some(probe_nzxt()),
+        [command] if command == "probe-nzxt-hue1" => Some(probe_nzxt_hue1()),
+        [command] if command == "probe-jginyue-internal-usb" => Some(probe_jginyue()),
+        [command] if command == "probe-jginyue-internal-usb-v2" => Some(probe_jginyue_v2()),
+        [command] if command == "probe-asrock-polychrome-usb" => Some(probe_asrock_polychrome()),
+        [command] if command == "probe-keychron-keyboard" => Some(probe_keychron_keyboard()),
         [command] if command == "probe-viper-v550" => Some(probe_viper()),
         [command] if command == "probe-thingm-blink" => Some(probe_thingm()),
         [command] if command == "probe-tecknet-m008" => Some(probe_tecknet()),
+        [command] if command == "probe-srgbmods" => Some(probe_srgbmods()),
         [command] if command == "probe-faustus" => {
             probe_faustus();
             Some(Ok(()))
         }
         _ => None,
     }
+}
+
+fn probe_srgbmods() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_srgbmods(endpoint).map(|kind| (endpoint, kind)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported SRGBmods endpoint found.");
+    } else {
+        for (endpoint, kind) in exact {
+            let kind_name = match kind {
+                SrgbDeviceKind::Pico => "Pico LED Controller",
+                SrgbDeviceKind::LedControllerV1 => "LED Controller v1",
+            };
+            println!(
+                "Found SRGBmods {kind_name}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, detector name {}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                srgbmods_detector_name(endpoint)
+                    .expect("matched SRGBmods endpoint has detector name")
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
 }
 
 fn probe_aorus() -> Result<(), Box<dyn Error>> {
@@ -336,6 +1812,241 @@ fn probe_aorus() -> Result<(), Box<dyn Error>> {
         for endpoint in exact {
             println!(
                 "Found Gigabyte Aorus M2 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_lenovo() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_lenovo(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact Lenovo motherboard lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Lenovo motherboard endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_arctic() -> Result<(), Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(ARCTIC_VID, ARCTIC_PID)?;
+    if endpoints.is_empty() {
+        println!("No Arctic RGB Controller CH341 serial endpoint found.");
+    } else {
+        for endpoint in endpoints {
+            println!(
+                "Found Arctic RGB Controller serial endpoint: {} ({:04X}:{:04X})",
+                endpoint.port_name, endpoint.vendor_id, endpoint.product_id
+            );
+        }
+    }
+    println!("Probe completed without opening a serial port or writing any bytes.");
+    Ok(())
+}
+
+fn probe_blinkytape() -> Result<(), Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(BLINKYTAPE_VID, BLINKYTAPE_PID)?;
+    if endpoints.is_empty() {
+        println!("No BlinkyTape USB serial endpoint found.");
+    } else {
+        for endpoint in endpoints {
+            println!(
+                "Found BlinkyTape serial endpoint: {} ({:04X}:{:04X})",
+                endpoint.port_name, endpoint.vendor_id, endpoint.product_id
+            );
+        }
+    }
+    println!("Probe completed without opening a serial port or writing any bytes.");
+    Ok(())
+}
+
+fn probe_hyte_nexus() -> Result<(), Box<dyn Error>> {
+    let mut endpoints = SerialInventory::usb_matching(HYTE_NEXUS_VID, HYTE_NEXUS_Q60_PID)?;
+    endpoints.extend(SerialInventory::usb_matching(
+        HYTE_NEXUS_VID,
+        HYTE_NEXUS_NP50_PID,
+    )?);
+    if endpoints.is_empty() {
+        println!("No HYTE Nexus USB serial endpoint found.");
+    } else {
+        for endpoint in endpoints {
+            let model = if endpoint.product_id == HYTE_NEXUS_Q60_PID {
+                "HYTE THICC Q60"
+            } else {
+                "HYTE Nexus Portal NP50"
+            };
+            println!(
+                "Found {model} serial endpoint: {} ({:04X}:{:04X})",
+                endpoint.port_name, endpoint.vendor_id, endpoint.product_id
+            );
+        }
+    }
+    println!(
+        "Probe completed by enumeration only; no serial port was opened and no bytes were written."
+    );
+    Ok(())
+}
+
+fn probe_hue_plus() -> Result<(), Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(HUE_PLUS_VID, HUE_PLUS_PID)?;
+    if endpoints.is_empty() {
+        println!("No NZXT Hue+ USB serial endpoint found.");
+    } else {
+        for endpoint in endpoints {
+            println!(
+                "Found NZXT Hue+ serial endpoint: {} ({:04X}:{:04X})",
+                endpoint.port_name, endpoint.vendor_id, endpoint.product_id
+            );
+        }
+    }
+    println!("Probe completed without opening a serial port, querying topology, or writing bytes.");
+    Ok(())
+}
+
+fn probe_kraken() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut found = 0usize;
+    for endpoint in endpoints {
+        if let Some(model) = match_kraken_model(&endpoint) {
+            found += 1;
+            println!(
+                "Found {} HID endpoint {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}.",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("")
+            );
+        }
+    }
+    if found == 0 {
+        println!("No NZXT Kraken X2/M2 HID endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened, no status report was read, and no lighting report was written."
+    );
+    Ok(())
+}
+
+fn probe_zalman() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_zalman(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No Zalman Z Sync HID endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Zalman Z Sync endpoint {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}.",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("")
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no endpoint was opened, no firmware request was sent, and no lighting report was written."
+    );
+    Ok(())
+}
+
+fn probe_dmx(specs: &[String]) -> Result<(), Box<dyn Error>> {
+    let devices = parse_dmx_probe_specs(specs)?;
+    let ports = SerialInventory::port_names()?;
+    for device in &devices {
+        let state = if ports.iter().any(|port| port == &device.port) {
+            "enumerated"
+        } else {
+            "not currently enumerated"
+        };
+        println!(
+            "Configured DMX device {:?}: port {} ({state}), channels R{} G{} B{} Brightness{}",
+            device.name,
+            device.port,
+            device.red_channel,
+            device.green_channel,
+            device.blue_channel,
+            device.brightness_channel
+        );
+    }
+    println!(
+        "Probe completed by parsing settings and enumerating port names only; no serial port was opened and no bytes or control-line changes were sent."
+    );
+    Ok(())
+}
+
+fn probe_sony_gamepad() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_sony(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported Sony gamepad lighting endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            let connection = if model == SonyModel::DualShock4 {
+                "connection requires the native read-only DS4 handshake"
+            } else if SonyConnection::dualsense_from_endpoint(endpoint) == SonyConnection::Bluetooth
+            {
+                "Bluetooth"
+            } else {
+                "USB"
+            };
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X} ({connection})",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_lg_monitor() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_lg(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact LG 27GN950-B lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found LG 27GN950-B endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
                 endpoint.vendor_id,
                 endpoint.product_id,
                 endpoint.interface_number,
@@ -372,6 +2083,86 @@ fn probe_aorus_case() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn probe_atc800() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_atc800(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact Gigabyte AORUS ATC800 lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Gigabyte AORUS ATC800 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no feature report was written."
+    );
+    Ok(())
+}
+
+fn probe_castor3() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_castor3(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact Gigabyte Aorus Waterforce X II 360 Castor3 endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Gigabyte Castor3 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened, firmware query sent, or report written."
+    );
+    Ok(())
+}
+
+fn probe_realtek_argb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_realtek(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact Realtek RTL9209 ARGB endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Realtek RTL9209 ARGB endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, product {}, serial {}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.product.as_deref().unwrap_or("<unknown>"),
+                endpoint.serial_number.as_deref().unwrap_or("<unknown>")
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no Realtek device was opened, no support/topology query was sent, and no feature report was written."
+    );
+    Ok(())
+}
+
 fn probe_clevo() -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let exact: Vec<_> = endpoints
@@ -390,6 +2181,30 @@ fn probe_clevo() -> Result<(), Box<dyn Error>> {
                 endpoint.usage_page,
                 endpoint.usage,
                 clevo_firmware_version(endpoint.release_number)
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_cryorig() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let matches: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_cryorig(endpoint))
+        .collect();
+    if matches.is_empty() {
+        println!("No CRYORIG H7 Quad Lumi endpoint found.");
+    } else {
+        for endpoint in matches {
+            println!(
+                "Found CRYORIG H7 Quad Lumi endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
             );
         }
     }
@@ -418,6 +2233,96 @@ fn probe_skydimo() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_skydimo_serial() -> Result<(), Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(SKYDIMO_SERIAL_VID, SKYDIMO_SERIAL_PID)?;
+    if endpoints.is_empty() {
+        println!("No Skydimo serial USB endpoint found.");
+    } else {
+        for endpoint in endpoints {
+            println!(
+                "Found Skydimo serial endpoint: {:04X}:{:04X} at {}.",
+                endpoint.vendor_id, endpoint.product_id, endpoint.port_name
+            );
+        }
+    }
+    println!("Probe completed by enumeration only; no serial port was opened or written.");
+    Ok(())
+}
+
+fn probe_oks() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_oks(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact OKS keyboard interface-1 endpoint found.");
+    } else {
+        for endpoint in exact {
+            let topology =
+                OksTopology::from_serial(endpoint.serial_number.as_deref().unwrap_or(""));
+            println!(
+                "Found OKS keyboard endpoint: {:04X}:{:04X}, interface {}, serial {}, {} LEDs.",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.serial_number.as_deref().unwrap_or("<none>"),
+                topology.led_count()
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_nollie() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_nollie(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported Nollie HID endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, {} channels, max {} LEDs/channel.",
+                model.detector_name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                model.channels(),
+                model.max_leds_per_channel()
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no Nollie device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_fan_bus(port: &str) -> Result<(), Box<dyn Error>> {
+    if port.is_empty() {
+        return Err("FanBus port cannot be empty".into());
+    }
+    let available = SerialInventory::port_names()?;
+    let status = if available.iter().any(|candidate| candidate == port) {
+        "currently enumerated"
+    } else {
+        "not currently enumerated"
+    };
+    println!(
+        "Configured FanBus port {port} ({status}); native settings key {FAN_BUS_SETTINGS_KEY}, baud {FAN_BUS_BAUD_RATE}."
+    );
+    println!(
+        "Probe completed from serial enumeration metadata only; no port was opened and no FanBus query or write was sent."
+    );
     Ok(())
 }
 
@@ -663,6 +2568,30 @@ fn probe_aoc_mouse() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn probe_a4tech_bloody() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut found = false;
+    for endpoint in &endpoints {
+        if let Some(model) = match_bloody(endpoint) {
+            found = true;
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if !found {
+        println!("No exact A4Tech/Bloody lighting endpoint found.");
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
 fn probe_nzxt() -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let exact: Vec<_> = endpoints
@@ -684,6 +2613,271 @@ fn probe_nzxt() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_nzxt_hue1() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_nzxt_hue1(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No NZXT Smart Device V1 HID endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found NZXT Smart Device V1 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("<none>")
+            );
+        }
+    }
+    println!(
+        "Probe completed from HID enumeration metadata only; device was not opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_jginyue() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_jginyue(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No JGINYUE Internal USB HID endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found JGINYUE Internal USB endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("<none>")
+            );
+        }
+    }
+    println!(
+        "Probe completed from HID enumeration metadata only; device was not opened, firmware was not queried, and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_jginyue_v2() -> Result<(), Box<dyn Error>> {
+    let system = detect_system_identity();
+    let hid_endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = hid_endpoints
+        .iter()
+        .filter(|endpoint| matches_jginyue_v2(endpoint, &system.manufacturer))
+        .collect();
+    if exact.is_empty() {
+        println!(
+            "No JGINYUE Internal USB V2 HID endpoint found for system manufacturer '{}'.",
+            system.manufacturer
+        );
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found JGINYUE Internal USB V2 HID endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("<none>")
+            );
+        }
+    }
+    let serial = SerialInventory::usb_matching(JGINYUE_V2_VID, JGINYUE_V2_PID)?;
+    for endpoint in &serial {
+        println!(
+            "Found JGINYUE V2 CDC endpoint: {} ({:04X}:{:04X})",
+            endpoint.port_name, endpoint.vendor_id, endpoint.product_id
+        );
+    }
+    if serial.is_empty() {
+        println!(
+            "No matching JGINYUE V2 CDC serial endpoint found; Direct mode would be unavailable."
+        );
+    }
+    println!(
+        "Probe completed from HID/serial enumeration and system metadata only; no HID device or serial port was opened and no protocol request was sent."
+    );
+    Ok(())
+}
+
+fn probe_asrock_polychrome() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_asrock_poly(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No ASRock Polychrome USB endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}",
+                model.detector_name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("<none>")
+            );
+        }
+    }
+    println!(
+        "Probe completed from HID enumeration metadata only; no device was opened, no configuration table was read, and no report was written."
+    );
+    Ok(())
+}
+
+fn print_nzxt_hue1_usage() {
+    eprintln!(
+        "  openrustygb probe-nzxt-hue1\n  \
+         openrustygb set-nzxt-hue1 --confirm-reversible-write \
+         <direct|fading|rainbow-wave|marquee|cover-marquee|alternating|pulsing|breathing|alert|candlelight|wings|wave> \
+         <speed-0-4> <left|right> <RRGGBB...>"
+    );
+}
+
+fn print_jginyue_usage() {
+    eprintln!(
+        "  openrustygb probe-jginyue-internal-usb\n  \
+         openrustygb set-jginyue-zone-size --confirm-reversible-write <1|2> <0..100>\n  \
+         openrustygb set-jginyue-mode --confirm-reversible-write \
+         <off|static|breathing|strobe|cycling|random|wave|water> RRGGBB <speed-0..255> <brightness-0..255> <left|right> <header1-leds-0..100> <header2-leds-0..100>\n  \
+         openrustygb set-jginyue-direct --confirm-reversible-write <1|2> <RRGGBB...>"
+    );
+}
+
+fn print_jginyue_v2_usage() {
+    eprintln!(
+        "  openrustygb probe-jginyue-internal-usb-v2\n  \
+         openrustygb set-jginyue-v2-mode --confirm-reversible-write \
+         <strip1|strip2|fan1|fan2|fan3|fan4|fan5> \
+         <off|static|breathing|cycling|random|wave|water|rainbow|multicolor-cycling|sunrise|rotate-star|meteor|cycling-breathing|raining|multicolor-water1|multicolor-water2> \
+         <led-count> <speed-0..255> <brightness-0..255> <left|right> <RRGGBB...>\n  \
+         openrustygb set-jginyue-v2-direct --confirm-reversible-write <PORT> \
+         <strip1|strip2|fan1|fan2|fan3|fan4|fan5> <RRGGBB...>"
+    );
+}
+
+fn print_asrock_polychrome_usage() {
+    eprintln!(
+        "  openrustygb probe-asrock-polychrome-usb\n  \
+         openrustygb set-asrock-polychrome-mode --confirm-persistent-write \
+         <motherboard|deskmini> <off|static|breathing|strobe|spectrum|random|wave|spring|stack|cram|scan|neon|water|rainbow> <speed-0..255> RRGGBB\n  \
+         openrustygb set-asrock-polychrome-zone-size --confirm-persistent-write \
+         <motherboard|deskmini> <raw-zone-2|3|7> <0..100>\n  \
+         openrustygb set-asrock-polychrome-direct --confirm-persistent-write \
+         <motherboard|deskmini> <ZONE:RRGGBB,RRGGBB...>..."
+    );
+}
+
+fn probe_keychron_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_keychron(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No Keychron K3 V2 optical RGB endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Keychron endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, serial {}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.serial_number.as_deref().unwrap_or("<none>")
+            );
+        }
+    }
+    println!(
+        "Probe completed from HID enumeration metadata only; device was not opened and no report was written."
+    );
+    Ok(())
+}
+
+fn print_keychron_usage() {
+    eprintln!(
+        "  openrustygb probe-keychron-keyboard\n  \
+         openrustygb set-keychron-keyboard --confirm-persistent-write \
+         <custom|static|keystroke-light-up|keystroke-dim|sparkle|rain|random-colors|breathing|spectrum-cycle|ring-gradient|vertical-gradient|horizontal-gradient-wave|around-edges|keystroke-horizontal-lines|keystroke-tilted-lines|keystroke-ripples|sequence|wave-line|tilted-lines|back-and-forth|off> \
+         <brightness-0-15> <speed-0-15> <direction-0-255> <random-0|1> <RRGGBB|none> <RRGGBB...>"
+    );
+}
+
+fn parse_keychron_mode(value: &str) -> Result<KeychronMode, Box<dyn Error>> {
+    Ok(match value {
+        "custom" => KeychronMode::Custom,
+        "static" => KeychronMode::Static,
+        "keystroke-light-up" => KeychronMode::KeystrokeLightUp,
+        "keystroke-dim" => KeychronMode::KeystrokeDim,
+        "sparkle" => KeychronMode::Sparkle,
+        "rain" => KeychronMode::Rain,
+        "random-colors" => KeychronMode::RandomColors,
+        "breathing" => KeychronMode::Breathing,
+        "spectrum-cycle" => KeychronMode::SpectrumCycle,
+        "ring-gradient" => KeychronMode::RingGradient,
+        "vertical-gradient" => KeychronMode::VerticalGradient,
+        "horizontal-gradient-wave" => KeychronMode::HorizontalGradientWave,
+        "around-edges" => KeychronMode::AroundEdges,
+        "keystroke-horizontal-lines" => KeychronMode::KeystrokeHorizontalLines,
+        "keystroke-tilted-lines" => KeychronMode::KeystrokeTiltedLines,
+        "keystroke-ripples" => KeychronMode::KeystrokeRipples,
+        "sequence" => KeychronMode::Sequence,
+        "wave-line" => KeychronMode::WaveLine,
+        "tilted-lines" => KeychronMode::TiltedLines,
+        "back-and-forth" => KeychronMode::BackAndForth,
+        "off" => KeychronMode::Off,
+        _ => return Err(format!("unknown Keychron mode `{value}`").into()),
+    })
+}
+
+fn set_keychron_keyboard(
+    mode: KeychronMode,
+    brightness: u8,
+    speed: u8,
+    direction: u8,
+    random: bool,
+    color: Option<Rgb8>,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let tx = KeychronTransaction::new(
+        KeychronModeState {
+            mode,
+            color,
+            random,
+            brightness,
+            speed,
+            direction,
+        },
+        colors,
+    )?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_keychron);
+    let endpoint = exact
+        .next()
+        .ok_or("Keychron K3 V2 optical RGB endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one exact Keychron endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<KEYCHRON_REPORT_LEN>::open_exact(&endpoint, KEYCHRON_MATCH)?;
+    tx.apply(&mut output)?;
+    println!("Applied one explicitly confirmed persistent Keychron lighting transaction.");
     Ok(())
 }
 
@@ -736,6 +2930,77 @@ fn probe_asus_monitor() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn probe_viewsonic_monitor() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_viewsonic_monitor(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact supported ViewSonic monitor lighting endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn set_viewsonic_qg(mode: ViewSonicQgMode, colors: [Rgb8; 2]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_viewsonic_monitor(&endpoint).map(|model| (endpoint, model)))
+        .filter(|(_, model)| model.protocol == ViewSonicProtocol::Qg);
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("supported ViewSonic QG monitor endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported ViewSonic QG endpoint found; refusing to choose".into(),
+        );
+    }
+    let mut output = HidOutput::<VIEWSONIC_QG_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+    ViewSonicQgTransaction::new(mode, colors).apply(&mut output)?;
+    println!(
+        "Applied one explicitly confirmed persistent {} hardware-effect transaction.",
+        model.name
+    );
+    Ok(())
+}
+
+fn set_viewsonic_qc(mode: ViewSonicQcMode, colors: [Rgb8; 2]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_viewsonic_monitor(&endpoint).map(|model| (endpoint, model)))
+        .filter(|(_, model)| model.protocol == ViewSonicProtocol::Qc);
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("supported ViewSonic QC monitor endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported ViewSonic QC endpoint found; refusing to choose".into(),
+        );
+    }
+    let mut output = HidOutput::<VIEWSONIC_QC_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+    ViewSonicQcTransaction::new(mode, colors).apply(&mut output)?;
+    println!(
+        "Applied one explicitly confirmed persistent {} hardware-effect transaction.",
+        model.name
+    );
+    Ok(())
+}
+
 fn probe_tecknet() -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let exact: Vec<_> = endpoints
@@ -773,6 +3038,80 @@ fn probe_hyperx_mousemat() -> Result<(), Box<dyn Error>> {
             println!(
                 "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
                 model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_hyperx_mouse() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_hyperx_mouse(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported HyperX Pulsefire mouse lighting endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_hyperx_microphone() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_hyperx_microphone(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact supported HyperX microphone lighting endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_hyperx_microphone_v2() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_hyperx_microphone_v2(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact HyperX QuadCast 2 S lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found HyperX QuadCast 2 S endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
                 endpoint.vendor_id,
                 endpoint.product_id,
                 endpoint.interface_number,
@@ -980,7 +3319,267 @@ fn probe_lego() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 fn dispatch_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    if let [command, confirmation, ..] = args
+        && matches!(
+            command.as_str(),
+            "set-elgato-light-strip"
+                | "set-philips-wiz-direct"
+                | "set-philips-wiz-scene"
+                | "set-govee-static"
+                | "set-govee-direct"
+                | "set-nanoleaf-direct"
+                | "set-nanoleaf-effect"
+                | "set-linux-led"
+        )
+        && confirmation != "--confirm-reversible-write"
+    {
+        return Ok(false);
+    }
+    if dispatch_msi_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_msi_optix_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_msi_vigor_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_zet_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_edifier_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_skydimo_serial_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_oks_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_nollie_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_fan_bus_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_dmx_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_drgb_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_riing_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_mintaka_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_mnt_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_fnatic_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_corsair_hydro_platinum_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_realtek_bridge_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_aorus_laptop_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_ambx_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_hydro2_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_hydro_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_led_strip_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_holtek_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_gaizonggai_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_wooting_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_xg6_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_ae5_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_icue_link_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_lighting_node_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_lamp_array_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_hyte_mousemat_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_thrustmaster_sol_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_valve_steam_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_commander_core_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_hue2_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_light_salt_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_alienware_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_clevo_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_msi_monitor_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_mountain_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_royuan_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_alienware_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_evision_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_evga_usb_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_corsair_v2_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_corsair_v1_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_hyperx_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_sinowealth_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_fusion2_usb_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_fusion2_dram_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_fusion_smbus_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_fusion_gpu_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_gigabyte_superio_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_seagate_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_debug_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_lenovo_usb_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_cooler_master_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_qmk_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_palit_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_colorful_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_colorful_turing_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_manli_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_vengeance_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_evga_pascal_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_evga_acx30_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_evga_gp102_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_zotac_turing_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_viper_steel_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_pny_lovelace_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_msi_rgb_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_pny_gpu_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_pny_epic_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_aura_core_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_aura_gpu_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_alienware_monitor_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_yeelight_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_blinkytape_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_das_keyboard_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_cherry_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_viewsonic_write(args)? {
+        return Ok(true);
+    }
+    if dispatch_hyperx_mouse_write(args)? {
+        return Ok(true);
+    }
     if dispatch_structured_write(args)? {
         return Ok(true);
     }
@@ -988,7 +3587,13 @@ fn dispatch_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
         [command, confirmation, color]
             if command == "set-haste2-color" && confirmation == "--confirm-reversible-write" =>
         {
-            set_color(parse_rgb(color)?)?;
+            set_haste2_color(parse_rgb(color)?, Haste2Mode::Once)?;
+        }
+        [command, confirmation, color]
+            if command == "preview-haste2-color"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_haste2_color(parse_rgb(color)?, Haste2Mode::Preview)?;
         }
         [command, confirmation, color]
             if command == "set-dream-cheeky-color"
@@ -1000,6 +3605,118 @@ fn dispatch_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
             if command == "set-gamesir-color" && confirmation == "--confirm-reversible-write" =>
         {
             set_gamesir_color(parse_rgb(color)?)?;
+        }
+        [command, confirmation, ip, color]
+            if command == "set-elgato-key-light"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_elgato_key_light(ip, parse_rgb(color)?)?;
+        }
+        [command, confirmation, ip, color, brightness]
+            if command == "set-elgato-light-strip"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_elgato_light_strip(
+                ip,
+                parse_rgb(color)?,
+                parse_u8_decimal(brightness, "brightness")?,
+            )?;
+        }
+        [command, confirmation, ip, name, mode]
+            if command == "set-kasa-smart" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_kasa_smart(ip, name, mode, None)?;
+        }
+        [command, confirmation, ip, name, mode, color]
+            if command == "set-kasa-smart" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_kasa_smart(ip, name, mode, Some(parse_rgb(color)?))?;
+        }
+        [command, confirmation, ip, color]
+            if command == "set-govee-static" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_govee_static(ip, parse_rgb(color)?)?;
+        }
+        [command, confirmation, ip, colors @ ..]
+            if command == "set-govee-direct"
+                && confirmation == "--confirm-reversible-write"
+                && !colors.is_empty() =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            set_govee_direct(ip, &colors)?;
+        }
+        [command, confirmation, ip, mode, colors @ ..]
+            if command == "set-lifx" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_lifx(ip, mode, &parse_rgb_colors(colors)?)?;
+        }
+        [
+            command,
+            confirmation,
+            address,
+            port,
+            auth_token,
+            colors @ ..,
+        ] if command == "set-nanoleaf-direct"
+            && confirmation == "--confirm-reversible-write"
+            && !colors.is_empty() =>
+        {
+            set_nanoleaf_direct(address, port, auth_token, &parse_rgb_colors(colors)?)?;
+        }
+        [
+            command,
+            confirmation,
+            address,
+            port,
+            auth_token,
+            effect,
+            brightness,
+        ] if command == "set-nanoleaf-effect" && confirmation == "--confirm-reversible-write" => {
+            set_nanoleaf_effect(address, port, auth_token, effect, brightness)?;
+        }
+        [
+            command,
+            confirmation,
+            ip,
+            cool,
+            warm,
+            strategy,
+            color,
+            brightness,
+        ] if command == "set-philips-wiz-direct"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            set_philips_wiz_direct(ip, cool, warm, strategy, color, brightness)?;
+        }
+        [command, confirmation, ip, scene, brightness]
+            if command == "set-philips-wiz-scene"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_philips_wiz_scene(ip, scene, brightness)?;
+        }
+        [command, confirmation, host, port, api_key, color]
+            if command == "set-espurna" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_espurna(host, port, api_key, parse_rgb(color)?)?;
+        }
+        [
+            command,
+            confirmation,
+            name,
+            red_path,
+            green_path,
+            blue_path,
+            rgb_path,
+            color,
+        ] if command == "set-linux-led" && confirmation == "--confirm-reversible-write" => {
+            set_linux_led(
+                name,
+                red_path,
+                green_path,
+                blue_path,
+                rgb_path,
+                parse_rgb(color)?,
+            )?;
         }
         [command, confirmation, color]
             if command == "set-lexip-color" && confirmation == "--confirm-reversible-write" =>
@@ -1065,65 +3782,1113 @@ fn dispatch_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     Ok(true)
 }
 
-fn dispatch_structured_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    if dispatch_aoc_keyboard_write(args)? {
-        return Ok(true);
+fn dispatch_oks_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-oks-direct"
+                && confirmation == "--confirm-reversible-write"
+                && !colors.is_empty() =>
+        {
+            set_oks_direct(&parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, direction]
+            if command == "set-oks-mode" && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = match mode.as_str() {
+                "direct" => OksMode::Direct,
+                "user1" => OksMode::User1,
+                "user2" => OksMode::User2,
+                "user3" => OksMode::User3,
+                "user4" => OksMode::User4,
+                "user5" => OksMode::User5,
+                _ => return Err("OKS mode must be direct or user1..user5".into()),
+            };
+            let direction = match direction.as_str() {
+                "left" => 0,
+                "right" => 1,
+                _ => return Err("OKS direction must be left or right".into()),
+            };
+            set_oks_mode(OksModeSettings {
+                mode,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction,
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
     }
-    if dispatch_acer_write(args)? {
-        return Ok(true);
+}
+
+fn dispatch_nollie_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, colors @ ..]
+            if command == "set-nollie-zone"
+                && confirmation == "--confirm-reversible-write"
+                && !colors.is_empty() =>
+        {
+            let zone = usize::try_from(parse_u32_decimal(zone, "zone")?)?;
+            set_nollie_zone(zone, &parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, led_count]
+            if command == "set-nollie-zone-size"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            configure_nollie_zone(
+                usize::try_from(parse_u32_decimal(zone, "zone")?)?,
+                usize::try_from(parse_u32_decimal(led_count, "LED count")?)?,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
     }
-    if dispatch_omen_write(args)? {
-        return Ok(true);
+}
+
+fn dispatch_skydimo_serial_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, led_count, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-skydimo-serial" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
     }
-    if dispatch_keyrox_write(args)? {
-        return Ok(true);
+    let led_count = usize::try_from(parse_u32_decimal(led_count, "LED count")?)?;
+    let colors = parse_rgb_colors(colors)?;
+    set_skydimo_serial_colors(led_count, &colors)?;
+    Ok(true)
+}
+
+fn dispatch_fan_bus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, port, address, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-fanbus" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
     }
-    if dispatch_poseidon_write(args)? {
-        return Ok(true);
+    let address = parse_u8_decimal(address, "FanBus address")?;
+    let colors = parse_rgb_colors(colors)?;
+    set_fan_bus(port, address, &colors)?;
+    Ok(true)
+}
+
+fn dispatch_hyperx_mouse_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation]
+            if command == "save-hyperx-dart" && confirmation == "--confirm-persistent-write" =>
+        {
+            save_hyperx_dart()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, scroll, logo]
+            if command == "set-hyperx-dart" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_hyperx_dart(
+                parse_hyperx_dart_mode(mode)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                [parse_rgb(scroll)?, parse_rgb(logo)?],
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-hyperx-mouse-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_hyperx_mouse_direct(&parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
     }
-    if dispatch_ionico_write(args)? {
-        return Ok(true);
+}
+
+fn dispatch_viewsonic_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, mode, base, rear] = args else {
+        return Ok(false);
+    };
+    // Other families share this shape, so match the name before parsing colors.
+    if !matches!(command.as_str(), "set-viewsonic-qg" | "set-viewsonic-qc")
+        || confirmation != "--confirm-persistent-write"
+    {
+        return Ok(false);
     }
-    if dispatch_skyloong_write(args)? {
-        return Ok(true);
+    let colors = [parse_rgb(base)?, parse_rgb(rear)?];
+    match command.as_str() {
+        "set-viewsonic-qg" => set_viewsonic_qg(parse_viewsonic_qg_mode(mode)?, colors)?,
+        "set-viewsonic-qc" => set_viewsonic_qc(parse_viewsonic_qc_mode(mode)?, colors)?,
+        _ => return Ok(false),
     }
-    if dispatch_glorious_write(args)? {
-        return Ok(true);
+    Ok(true)
+}
+
+fn dispatch_das_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, mode, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-das-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
     }
-    if dispatch_instant_mouse_write(args)? {
-        return Ok(true);
+    let mode = match mode.as_str() {
+        "direct" => DasMode::Direct,
+        "flashing" => DasMode::Flashing,
+        "breathing" => DasMode::Breathing,
+        "spectrum-cycle" => DasMode::SpectrumCycle,
+        _ => {
+            return Err(
+                "Das Keyboard mode must be direct, flashing, breathing, or spectrum-cycle".into(),
+            );
+        }
+    };
+    let colors = parse_rgb_colors(colors)?;
+    if colors.len() != DAS_LED_COUNT {
+        return Err(format!("Das Keyboard requires {DAS_LED_COUNT} colors").into());
     }
-    if dispatch_aoc_mouse_write(args)? {
-        return Ok(true);
+    set_das_keyboard(mode, &colors)?;
+    Ok(true)
+}
+
+fn set_das_keyboard(mode: DasMode, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let transaction = DasColorTransaction::new(mode, colors)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_das_keyboard(&endpoint).map(|model| (endpoint, model)));
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("supported Das Keyboard RGB endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported Das Keyboard RGB endpoint found; refusing to choose".into(),
+        );
     }
-    if dispatch_luxafor_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_wushi_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_sayo_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_areson_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_redragon_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_aorus_case_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_clevo_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_ek_write(args)? {
-        return Ok(true);
-    }
-    if dispatch_variable_write(args)? {
-        return Ok(true);
+    let mut output = HidOutput::<65>::open_matching(&endpoint, model.matcher())?;
+    let initialized = initialize_das_keyboard(&mut output)?;
+    transaction.apply(&mut output, initialized.transfer)?;
+    println!(
+        "Applied one reversible {} lighting transaction using firmware {}.",
+        model.name(),
+        initialized.version
+    );
+    Ok(())
+}
+
+type WriteDispatcher = fn(&[String]) -> Result<bool, Box<dyn Error>>;
+
+/// Tries each dispatcher in table order and stops at the first match or error.
+fn dispatch_in_order(
+    dispatchers: &[WriteDispatcher],
+    args: &[String],
+) -> Result<bool, Box<dyn Error>> {
+    for dispatch in dispatchers {
+        if dispatch(args)? {
+            return Ok(true);
+        }
     }
     Ok(false)
+}
+
+/// Order is part of the CLI behavior. Append new families before the variable writers.
+const STRUCTURED_WRITERS: &[WriteDispatcher] = &[
+    dispatch_a4tech_bloody_write,
+    dispatch_witmod_write,
+    dispatch_winbond_write,
+    dispatch_asus_legacy_write,
+    dispatch_dygma_raise_write,
+    dispatch_arctic_write,
+    dispatch_hyte_nexus_write,
+    dispatch_hue_plus_write,
+    dispatch_kraken_write,
+    dispatch_zalman_write,
+    dispatch_cougar_write,
+    dispatch_trust_write,
+    dispatch_sony_write,
+    dispatch_e131_write,
+    dispatch_ddp_write,
+    dispatch_cryorig_write,
+    dispatch_lg_monitor_write,
+    dispatch_srgbmods_write,
+    dispatch_lenovo_write,
+    dispatch_aoc_keyboard_write,
+    dispatch_acer_write,
+    dispatch_omen_write,
+    dispatch_omen_laptop_write,
+    dispatch_nvidia_illumination_write,
+    dispatch_crucial_write,
+    dispatch_evga_turing_write,
+    dispatch_zotac_blackwell_write,
+    dispatch_fusion2_gpu_write,
+    dispatch_gainward_write,
+    dispatch_fusion2_smbus_write,
+    dispatch_patriot_viper_write,
+    dispatch_hyperx_dram_write,
+    dispatch_zotac_v2_write,
+    dispatch_galax_write,
+    dispatch_fusion2_blackwell_write,
+    dispatch_tforce_xtreem_write,
+    dispatch_sapphire_write,
+    dispatch_asus_tuf_write,
+    dispatch_philips_hue_write,
+    dispatch_evga_ampere_write,
+    dispatch_powercolor_write,
+    dispatch_corsair_dram_write,
+    dispatch_kingston_fury_write,
+    dispatch_msi_gpu_write,
+    dispatch_asrock_smbus_write,
+    dispatch_ene_smbus_write,
+    dispatch_msi_motherboard_write,
+    dispatch_roccat_write,
+    dispatch_steelseries_write,
+    dispatch_lianli_write,
+    dispatch_aura_usb_write,
+    dispatch_razer_write,
+    dispatch_logitech_write,
+    dispatch_keyrox_write,
+    dispatch_poseidon_write,
+    dispatch_ionico_write,
+    dispatch_skyloong_write,
+    dispatch_glorious_write,
+    dispatch_instant_mouse_write,
+    dispatch_aoc_mouse_write,
+    dispatch_luxafor_write,
+    dispatch_wushi_write,
+    dispatch_sayo_write,
+    dispatch_areson_write,
+    dispatch_redragon_write,
+    dispatch_robobloq_write,
+    dispatch_aorus_case_write,
+    dispatch_amd_wraith_write,
+    dispatch_atc800_write,
+    dispatch_castor3_write,
+    dispatch_realtek_argb_write,
+    dispatch_clevo_write,
+    dispatch_ek_write,
+    dispatch_variable_write,
+];
+
+const VARIABLE_WRITERS: &[WriteDispatcher] = &[
+    dispatch_asrock_polychrome_write,
+    dispatch_per_led_write,
+    dispatch_single_device_mode_write,
+];
+
+fn dispatch_structured_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    dispatch_in_order(STRUCTURED_WRITERS, args)
+}
+
+fn dispatch_a4tech_bloody_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-a4tech-b820r" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_a4tech_bloody(BloodyDevice::B820R, &parse_rgb_colors(colors)?)?;
+        }
+        [command, confirmation, model, colors @ ..]
+            if command == "set-a4tech-bloody" && confirmation == "--confirm-reversible-write" =>
+        {
+            let device = parse_bloody_device(model)?;
+            set_a4tech_bloody(device, &parse_rgb_colors(colors)?)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn dispatch_arctic_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            channel0,
+            channel1,
+            channel2,
+            channel3,
+        ] if command == "set-arctic-rgb" && confirmation == "--confirm-reversible-write" => {
+            let colors = [
+                parse_rgb(channel0)?,
+                parse_rgb(channel1)?,
+                parse_rgb(channel2)?,
+                parse_rgb(channel3)?,
+            ];
+            set_arctic_colors(colors)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_blinkytape_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, port_name, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-blinkytape" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors = parse_rgb_colors(colors)?;
+    blinkytape_frame(&colors)?;
+    set_blinkytape_colors(port_name, &colors)?;
+    Ok(true)
+}
+
+fn dispatch_hyte_nexus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [
+        command,
+        confirmation,
+        port_name,
+        model,
+        channel,
+        colors @ ..,
+    ] = args
+    else {
+        return Ok(false);
+    };
+    if command != "set-hyte-nexus" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let model = match model.as_str() {
+        "q60" => HyteNexusModel::Q60,
+        "np50" => HyteNexusModel::Np50,
+        _ => return Err("HYTE Nexus model must be q60 or np50".into()),
+    };
+    let channel = channel.parse::<usize>()?;
+    let colors = parse_rgb_colors(colors)?;
+    hyte_nexus_stream_frame(model, channel, &colors)?;
+    set_hyte_nexus_colors(port_name, model, channel, &colors)?;
+    Ok(true)
+}
+
+fn parse_hue_plus_mode(value: &str) -> Result<HuePlusMode, Box<dyn Error>> {
+    Ok(match value {
+        "fading" => HuePlusMode::Fading,
+        "rainbow-wave" => HuePlusMode::Spectrum,
+        "marquee" => HuePlusMode::Marquee,
+        "cover-marquee" => HuePlusMode::CoverMarquee,
+        "alternating" => HuePlusMode::Alternating,
+        "pulsing" => HuePlusMode::Pulsing,
+        "breathing" => HuePlusMode::Breathing,
+        "alert" => HuePlusMode::Alert,
+        "candlelight" => HuePlusMode::Candlelight,
+        "wings" => HuePlusMode::Wings,
+        "wave" => HuePlusMode::Wave,
+        _ => return Err(format!("unknown NZXT Hue+ mode {value}").into()),
+    })
+}
+
+fn dispatch_hue_plus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, port_name, channel, colors @ ..]
+            if command == "set-nzxt-hue-plus-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let channel = parse_u8_decimal(channel, "channel")?;
+            let colors = parse_rgb_colors(colors)?;
+            set_hue_plus_direct(port_name, channel, &colors)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            port_name,
+            channel,
+            mode,
+            speed,
+            direction,
+            colors @ ..,
+        ] if command == "set-nzxt-hue-plus-effect"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let channel = parse_u8_decimal(channel, "channel")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let direction_left = match direction.as_str() {
+                "left" => true,
+                "right" => false,
+                _ => return Err("NZXT Hue+ direction must be left or right".into()),
+            };
+            let colors = parse_rgb_colors(colors)?;
+            set_hue_plus_effect(
+                port_name,
+                channel,
+                parse_hue_plus_mode(mode)?,
+                speed,
+                direction_left,
+                &colors,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn parse_kraken_model(value: &str) -> Result<KrakenModel, Box<dyn Error>> {
+    match value {
+        "x2" => Ok(KrakenModel::X2),
+        "m2" => Ok(KrakenModel::M2),
+        _ => Err("NZXT Kraken model must be x2 or m2".into()),
+    }
+}
+
+fn dispatch_kraken_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, model, colors @ ..]
+            if command == "set-nzxt-kraken-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != KRAKEN_LED_COUNT {
+                return Err(format!(
+                    "NZXT Kraken direct mode requires exactly {KRAKEN_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_kraken_direct(parse_kraken_model(model)?, &colors)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            model,
+            channel,
+            mode,
+            speed,
+            direction,
+            sequence,
+            colors @ ..,
+        ] if command == "set-nzxt-kraken-effect"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let channel = match channel.as_str() {
+                "sync" => openrustygb_driver_nzxt_kraken::CHANNEL_SYNC,
+                "logo" => openrustygb_driver_nzxt_kraken::CHANNEL_LOGO,
+                "ring" => openrustygb_driver_nzxt_kraken::CHANNEL_RING,
+                _ => return Err("NZXT Kraken channel must be sync, logo, or ring".into()),
+            };
+            let direction = match direction.as_str() {
+                "left" => KrakenDirection::Left,
+                "right" => KrakenDirection::Right,
+                _ => return Err("NZXT Kraken direction must be left or right".into()),
+            };
+            let effect = KrakenEffect {
+                mode: parse_u8_decimal(mode, "mode")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction,
+                colors: parse_rgb_colors(colors)?,
+            };
+            set_kraken_effect(
+                parse_kraken_model(model)?,
+                channel,
+                &effect,
+                parse_u8_decimal(sequence, "sequence")?,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_zalman_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, channel, colors @ ..]
+            if command == "set-zalman-z-sync-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let channel = usize::try_from(parse_u32_decimal(channel, "channel")?)?;
+            let colors = parse_rgb_colors(colors)?;
+            let packets = zalman_direct_packets(channel, &colors)?;
+            set_zalman_packets(&packets)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            channel,
+            led_count,
+            mode,
+            speed,
+            direction,
+            random,
+            colors @ ..,
+        ] if command == "set-zalman-z-sync-effect"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let direction_right = match direction.as_str() {
+                "right" => true,
+                "left" => false,
+                _ => return Err("Zalman Z Sync direction must be left or right".into()),
+            };
+            let random = match random.as_str() {
+                "random" => true,
+                "fixed" => false,
+                _ => return Err("Zalman Z Sync color style must be random or fixed".into()),
+            };
+            let effect = ZalmanEffect {
+                mode: parse_u8_decimal(mode, "mode")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction_right,
+                random,
+                colors: parse_rgb_colors(colors)?,
+            };
+            let packets = zalman_effect_packets(
+                usize::try_from(parse_u32_decimal(channel, "channel")?)?,
+                usize::try_from(parse_u32_decimal(led_count, "led_count")?)?,
+                &effect,
+            )?;
+            set_zalman_packets(&packets)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn set_zalman_packets(packets: &[[u8; ZALMAN_REPORT_LEN]]) -> Result<(), Box<dyn Error>> {
+    let mut endpoints = HidInventory::enumerate()?
+        .into_iter()
+        .filter(matches_zalman);
+    let endpoint = endpoints
+        .next()
+        .ok_or("Zalman Z Sync HID endpoint not found")?;
+    if endpoints.next().is_some() {
+        return Err("more than one Zalman Z Sync HID endpoint found; refusing to choose".into());
+    }
+    let mut io = HidOutput::<ZALMAN_REPORT_LEN>::open_matching(&endpoint, zalman_matcher())?;
+    let firmware = read_zalman_firmware(&mut io)?;
+    apply_zalman_packets(&mut io, packets)?;
+    println!(
+        "Applied one reversible Zalman Z Sync transaction after native firmware lifecycle (firmware {}).",
+        firmware.0
+    );
+    Ok(())
+}
+
+fn unique_kraken_endpoint(model: KrakenModel) -> Result<HidEndpointInfo, Box<dyn Error>> {
+    let mut endpoints = HidInventory::enumerate()?
+        .into_iter()
+        .filter(|endpoint| kraken_matcher(model).matches(endpoint));
+    let endpoint = endpoints
+        .next()
+        .ok_or("matching NZXT Kraken HID endpoint not found")?;
+    if endpoints.next().is_some() {
+        return Err(
+            "more than one matching NZXT Kraken HID endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(endpoint)
+}
+
+fn set_kraken_direct(model: KrakenModel, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoint = unique_kraken_endpoint(model)?;
+    let mut io = HidOutput::<KRAKEN_REPORT_LEN>::open_matching(&endpoint, kraken_matcher(model))?;
+    let status = read_kraken_status(&mut io)?;
+    let updates = kraken_direct_updates(colors).ok_or("invalid NZXT Kraken direct color count")?;
+    for (channel, effect, sequence) in updates {
+        apply_kraken_effect(&mut io, channel, &effect, sequence)?;
+    }
+    println!(
+        "Applied one reversible {} direct-color transaction after native status lifecycle (firmware {}).",
+        model.name(),
+        status.firmware_version
+    );
+    Ok(())
+}
+
+fn set_kraken_effect(
+    model: KrakenModel,
+    channel: u8,
+    effect: &KrakenEffect,
+    sequence: u8,
+) -> Result<(), Box<dyn Error>> {
+    let endpoint = unique_kraken_endpoint(model)?;
+    let mut io = HidOutput::<KRAKEN_REPORT_LEN>::open_matching(&endpoint, kraken_matcher(model))?;
+    let status = read_kraken_status(&mut io)?;
+    apply_kraken_effect(&mut io, channel, effect, sequence)?;
+    println!(
+        "Applied one reversible {} channel effect after native status lifecycle (firmware {}).",
+        model.name(),
+        status.firmware_version
+    );
+    Ok(())
+}
+
+fn dispatch_trust_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, color, brightness, speed]
+            if command == "set-trust-gxt114" && confirmation == "--confirm-persistent-write" =>
+        {
+            set_trust_gxt114(
+                parse_trust_gxt114_mode(mode)?,
+                parse_rgb(color)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, mode, color, brightness, speed]
+            if command == "set-trust-gxt180" && confirmation == "--confirm-persistent-write" =>
+        {
+            set_trust_gxt180(
+                parse_trust_gxt180_mode(mode)?,
+                parse_rgb(color)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_sony_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color]
+            if command == "set-sony-ds4-color" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_sony_ds4_color(parse_rgb(color)?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            lightbar,
+            player1,
+            player2,
+            player3,
+            player4,
+            player5,
+        ] if command == "set-sony-dualsense" && confirmation == "--confirm-reversible-write" => {
+            set_sony_dualsense(SonyDualSenseCommand {
+                mode: mode.parse()?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                colors: [
+                    parse_rgb(lightbar)?,
+                    parse_rgb(player1)?,
+                    parse_rgb(player2)?,
+                    parse_rgb(player3)?,
+                    parse_rgb(player4)?,
+                    parse_rgb(player5)?,
+                ],
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn probe_e131(
+    destination: &str,
+    start_universe: &str,
+    start_channel: &str,
+    universe_size: &str,
+    led_count: &str,
+) -> Result<(), Box<dyn Error>> {
+    let device = E131Device {
+        ip: e131_destination(destination),
+        name: "E1.31 Device".into(),
+        keepalive_time_ms: 0,
+        num_leds: parse_u32_decimal(led_count, "LED count")?,
+        start_channel: parse_u32_decimal(start_channel, "start channel")?,
+        start_universe: parse_u32_decimal(start_universe, "start universe")?,
+        universe_size: parse_u32_decimal(universe_size, "universe size")?,
+    };
+    let controller = E131Controller::new(vec![device])?;
+    println!("Configured {}", controller.location());
+    for datagram in controller.datagrams() {
+        println!(
+            "  universe {} -> {} ({} bytes)",
+            datagram.universe,
+            datagram.destination.display(),
+            datagram.bytes.len()
+        );
+    }
+    println!("Probe completed without opening a socket or sending a datagram.");
+    Ok(())
+}
+
+fn dispatch_e131_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [
+        command,
+        confirmation,
+        destination,
+        start_universe,
+        start_channel,
+        universe_size,
+        colors @ ..,
+    ] = args
+    else {
+        return Ok(false);
+    };
+    if command != "set-e131" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+
+    let colors = parse_rgb_colors(colors)?;
+    let num_leds = u32::try_from(colors.len()).map_err(|_| "too many E1.31 colors")?;
+    let device = E131Device {
+        ip: e131_destination(destination),
+        name: "E1.31 Device".into(),
+        keepalive_time_ms: 0,
+        num_leds,
+        start_channel: parse_u32_decimal(start_channel, "start channel")?,
+        start_universe: parse_u32_decimal(start_universe, "start universe")?,
+        universe_size: parse_u32_decimal(universe_size, "universe size")?,
+    };
+    let mut controller = E131Controller::new(vec![device])?;
+    controller.update(&colors)?;
+    controller.send_current()?;
+    Ok(true)
+}
+
+fn e131_destination(destination: &str) -> String {
+    if destination == "multicast" {
+        String::new()
+    } else {
+        destination.to_owned()
+    }
+}
+
+fn probe_ddp(host: &str, port: &str, led_count: &str) -> Result<(), Box<dyn Error>> {
+    let device = DdpDevice {
+        name: "DDP Device".into(),
+        ip: host.to_owned(),
+        port: u16::try_from(parse_u32_decimal(port, "port")?).map_err(|_| "port must fit u16")?,
+        num_leds: parse_u32_decimal(led_count, "LED count")?,
+    };
+    let controller = DdpController::new(vec![device])?;
+    println!("Configured {}", controller.location());
+    println!("Probe completed without opening a socket or sending a datagram.");
+    Ok(())
+}
+
+fn dispatch_ddp_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, host, port, brightness, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-ddp" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors = parse_rgb_colors(colors)?;
+    let num_leds = u32::try_from(colors.len()).map_err(|_| "too many DDP colors")?;
+    let device = DdpDevice {
+        name: "DDP Device".into(),
+        ip: host.to_owned(),
+        port: u16::try_from(parse_u32_decimal(port, "port")?).map_err(|_| "port must fit u16")?,
+        num_leds,
+    };
+    let mut controller = DdpController::new(vec![device])?;
+    let datagrams = controller.update(&colors, parse_u8_decimal(brightness, "brightness")?)?;
+    DdpController::send(&datagrams)?;
+    Ok(true)
+}
+
+fn probe_dygma_raise() -> Result<(), Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(DYGMA_RAISE_VID, DYGMA_RAISE_PID)?;
+    if endpoints.is_empty() {
+        println!("No Dygma Raise USB serial endpoint found.");
+    } else {
+        for endpoint in endpoints {
+            println!(
+                "Found Dygma Raise serial endpoint {} ({:04X}:{:04X}), location {}.",
+                endpoint.port_name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                dygma_raise_location(&endpoint.port_name)
+            );
+        }
+    }
+    println!(
+        "Probe completed by serial enumeration only; no port was opened and no bytes were written."
+    );
+    Ok(())
+}
+
+fn dispatch_dygma_raise_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-dygma-raise" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors = parse_rgb_colors(colors)?;
+    if colors.len() != DYGMA_RAISE_LED_COUNT {
+        return Err(format!(
+            "Dygma Raise requires {DYGMA_RAISE_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let endpoints = SerialInventory::usb_matching(DYGMA_RAISE_VID, DYGMA_RAISE_PID)?;
+    let mut exact = endpoints.into_iter();
+    let endpoint = exact
+        .next()
+        .ok_or("Dygma Raise USB serial endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Dygma Raise serial endpoint found; refusing to choose".into());
+    }
+    let mut serial =
+        SerialConnection::open_matching(&endpoint, SerialConfig::new(DYGMA_RAISE_BAUD_RATE))?;
+    apply_dygma_raise_direct(&mut serial, &colors)?;
+    println!("Applied one reversible Dygma Raise 132-LED direct-color transaction.");
+    Ok(true)
+}
+
+fn dispatch_dmx_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, brightness, specs @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-dmx" || confirmation != "--confirm-reversible-write" || specs.is_empty() {
+        return Ok(false);
+    }
+    let brightness = brightness.parse::<u8>()?;
+    let (devices, colors) = parse_dmx_write_specs(specs)?;
+    set_dmx(&devices, &colors, brightness)?;
+    Ok(true)
+}
+
+fn parse_drgb_identity(value: &str) -> Result<openrustygb_driver_drgb::Model, Box<dyn Error>> {
+    let (vid, pid) = value
+        .split_once(':')
+        .ok_or("DRGB identity must be VID:PID in hexadecimal")?;
+    let vid = u16::from_str_radix(vid.trim_start_matches("0x"), 16)?;
+    let pid = u16::from_str_radix(pid.trim_start_matches("0x"), 16)?;
+    DRGB_MODELS
+        .iter()
+        .copied()
+        .find(|model| model.vendor_id == vid && model.product_id == pid)
+        .ok_or_else(|| format!("unsupported DRGB identity {vid:04X}:{pid:04X}").into())
+}
+
+fn parse_drgb_zone_counts(value: &str, expected: usize) -> Result<Vec<usize>, Box<dyn Error>> {
+    let counts = value
+        .split(',')
+        .map(|part| part.parse::<usize>().map_err(Box::<dyn Error>::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    if counts.len() != expected {
+        return Err(format!(
+            "DRGB model requires {expected} zone counts, got {}",
+            counts.len()
+        )
+        .into());
+    }
+    Ok(counts)
+}
+
+fn probe_drgb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_drgb_model(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported DRGB HID endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found DRGB endpoint: {:04X}:{:04X}, protocol v{}, {} channels, up to {} LEDs/channel, interface {}, usage {:04X}:{:04X}",
+                model.vendor_id,
+                model.product_id,
+                model.protocol_version,
+                model.channels,
+                model.leds_per_channel,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn dispatch_drgb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, identity, zone_counts, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-drgb" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let model = parse_drgb_identity(identity)?;
+    let zone_counts = parse_drgb_zone_counts(zone_counts, model.channels)?;
+    let colors = parse_rgb_colors(colors)?;
+    let frame = build_drgb_frame(model, &zone_counts, &colors)?;
+
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_drgb_model(endpoint) == Some(model));
+    let endpoint = exact.next().ok_or("matching DRGB HID endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one matching DRGB endpoint found; refusing to choose".into());
+    }
+
+    if model.protocol_version == 4 {
+        let mut output =
+            HidOutput::<DRGB_V4_REPORT_LEN>::open_matching(&endpoint, drgb_matcher(model))?;
+        apply_drgb_v4(&mut output, &frame)?;
+    } else {
+        let mut output =
+            HidOutput::<DRGB_REPORT_LEN>::open_matching(&endpoint, drgb_matcher(model))?;
+        apply_drgb65(&mut output, &frame)?;
+    }
+    println!("Applied one explicitly confirmed reversible DRGB direct-color transaction.");
+    Ok(true)
+}
+
+fn dispatch_cryorig_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [
+        command,
+        confirmation,
+        zone,
+        mode,
+        speed,
+        direction,
+        colors @ ..,
+    ] = args
+    else {
+        return Ok(false);
+    };
+    if command != "set-cryorig-effect" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let zones = match zone.as_str() {
+        "logo" => vec![0],
+        "underglow" => vec![1],
+        "all" => vec![0, 1],
+        _ => return Err("CRYORIG zone must be logo, underglow, or all".into()),
+    };
+    set_cryorig_command(CryorigCommand::Effect {
+        zones,
+        mode: parse_cryorig_mode(mode)?,
+        speed: parse_u8_decimal(speed, "speed")?,
+        direction: parse_cryorig_direction(direction)?,
+        colors: parse_rgb_colors(colors)?,
+    })?;
+    Ok(true)
+}
+
+fn dispatch_srgbmods_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, channel, colors @ ..]
+            if command == "set-srgbmods-pico" && confirmation == "--confirm-reversible-write" =>
+        {
+            let channel = match channel.as_str() {
+                "1" => 0,
+                "2" => 1,
+                _ => return Err("SRGBmods Pico channel must be 1 or 2".into()),
+            };
+            set_srgbmods(SrgbCommand::PicoDirect {
+                channel,
+                colors: parse_rgb_colors(colors)?,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-srgbmods-v1-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_srgbmods(SrgbCommand::V1Direct {
+                colors: parse_rgb_colors(colors)?,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, color, brightness, speed]
+            if command == "set-srgbmods-v1-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let mode = parse_srgbmods_v1_mode(mode)?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            if mode != SrgbV1Mode::Static && speed < 0x0A {
+                return Err("SRGBmods V1 effect speed must be from 10 through 255".into());
+            }
+            set_srgbmods(SrgbCommand::V1Hardware {
+                mode,
+                color: parse_rgb(color)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: if mode == SrgbV1Mode::Static { 0 } else { speed },
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_lg_monitor_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-lg-monitor-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_lg_monitor(LgCommand::Direct(parse_rgb_colors(colors)?))?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-lg-monitor-mode"
+                && confirmation == "--confirm-persistent-write"
+                && mode == "off" =>
+        {
+            set_lg_monitor(LgCommand::Persistent {
+                mode: LgMode::Off,
+                brightness: 1,
+                color: None,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness]
+            if command == "set-lg-monitor-mode"
+                && confirmation == "--confirm-persistent-write"
+                && matches!(mode.as_str(), "spectrum" | "rainbow") =>
+        {
+            set_lg_monitor(LgCommand::Persistent {
+                mode: if mode == "spectrum" {
+                    LgMode::SpectrumCycle
+                } else {
+                    LgMode::RainbowWave
+                },
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                color: None,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, color]
+            if command == "set-lg-monitor-mode"
+                && confirmation == "--confirm-persistent-write"
+                && mode == "static" =>
+        {
+            set_lg_monitor(LgCommand::Persistent {
+                mode: LgMode::Static,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                color: Some(parse_rgb(color)?),
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_lenovo_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            cpu_color,
+            rear_color,
+        ] if command == "set-lenovo-motherboard-mode"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            set_lenovo(LenovoCommand {
+                mode: mode.parse()?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                colors: [parse_rgb(cpu_color)?, parse_rgb(rear_color)?],
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn dispatch_aoc_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
@@ -1232,6 +4997,3727 @@ fn dispatch_omen_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     }
 }
 
+fn print_omen_laptop_usage() {
+    eprintln!(
+        "  openrustygb probe-hp-omen-laptop\n  \
+         openrustygb set-hp-omen-laptop --confirm-reversible-write <4-RRGGBB>\n  \
+         openrustygb set-hp-omen-laptop-mode --confirm-reversible-write <direct|off>"
+    );
+}
+
+fn probe_omen_laptop() {
+    println!(
+        "HP Omen 4-zone laptop keyboard uses Windows WMI class hpqBIntM at {OMEN_LAPTOP_LOCATION}."
+    );
+    println!(
+        "Probe did not open WMI, so lighting support and keyboard type were not queried and no BIOS command was sent."
+    );
+}
+
+fn refuse_omen_laptop() -> Result<(), Box<dyn Error>> {
+    Err(
+        "HP Omen laptop lighting is a Windows WMI hpqBIOSInt128 call; this command does not open WMI"
+            .into(),
+    )
+}
+
+fn dispatch_omen_laptop_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-hp-omen-laptop" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            let _triples = omen_laptop_triples(&colors)?;
+            let _query = omen_laptop_query();
+            refuse_omen_laptop()?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-hp-omen-laptop-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = match mode.as_str() {
+                "off" => OMEN_LAPTOP_OFF,
+                "direct" => OMEN_LAPTOP_DIRECT,
+                _ => return Err(format!("unknown HP Omen laptop mode {mode}").into()),
+            };
+            let _request = omen_laptop_mode(mode).ok_or("HP Omen laptop mode was not encoded")?;
+            refuse_omen_laptop()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_nvidia_illumination_usage() {
+    eprintln!(
+        "  openrustygb probe-nvidia-illumination\n  \
+         openrustygb set-nvidia-illumination --confirm-reversible-write <zone-0-31> <rgb|rgbw|fixed|single> <off|direct> <brightness> RRGGBB"
+    );
+}
+
+fn enumerate_nvidia_illumination()
+-> Result<Vec<&'static openrustygb_driver_nvidia_illumination::Detector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_nvidia_illum(NvidiaIllumPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        }) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_nvidia_illumination()
+-> Result<&'static openrustygb_driver_nvidia_illumination::Detector, Box<dyn Error>> {
+    let found = enumerate_nvidia_illumination()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "NVIDIA Illumination PCI candidate not found".into(),
+            _ => "more than one NVIDIA Illumination GPU found; refusing to choose".into(),
+        });
+    };
+    Ok(*row)
+}
+
+fn probe_nvidia_illumination() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_nvidia_illumination()?;
+    if found.is_empty() {
+        println!("No NVIDIA Illumination PCI candidate found.");
+    }
+    for row in found {
+        let rgbw = if row.treats_rgbw_as_rgb {
+            "RGBW written as RGB"
+        } else {
+            "RGBW keeps a white channel"
+        };
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} {rgbw}",
+            row.name, row.vendor, row.device, row.subsystem_vendor, row.subsystem_device
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; NVAPI was not initialized and zone control version {NVIDIA_ILLUM_VERSION} was not read."
+    );
+    Ok(())
+}
+
+fn refuse_nvidia_illumination() -> Result<(), Box<dyn Error>> {
+    Err(
+        "NVIDIA Illumination lighting uses NVAPI zone control; this command does not call NVAPI"
+            .into(),
+    )
+}
+
+fn dispatch_nvidia_illumination_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, kind, mode, brightness, color]
+            if command == "set-nvidia-illumination"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let zone = zone
+                .parse::<usize>()
+                .map_err(|_| "NVIDIA Illumination zone must be a number from 0 through 31")?;
+            if zone >= NVIDIA_ILLUM_MAX_ZONES {
+                return Err(
+                    format!("NVIDIA Illumination zone {zone} is outside 0 through 31").into(),
+                );
+            }
+            let kind = NvidiaIllumZoneType::from_name(kind)
+                .ok_or_else(|| format!("unknown NVIDIA Illumination zone type {kind}"))?;
+            let mode = match mode.as_str() {
+                "off" => NVIDIA_ILLUM_OFF,
+                "direct" => NVIDIA_ILLUM_DIRECT,
+                _ => return Err(format!("unknown NVIDIA Illumination mode {mode}").into()),
+            };
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let row = one_nvidia_illumination()?;
+            let mut zone_state = NvidiaIllumZone::new(kind);
+            write_nvidia_illum_zone(
+                &mut zone_state,
+                mode,
+                parse_rgb(color)?,
+                brightness,
+                row.treats_rgbw_as_rgb,
+            );
+            refuse_nvidia_illumination()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_crucial_usage() {
+    eprintln!(
+        "  openrustygb probe-crucial\n  \
+         openrustygb set-crucial --confirm-reversible-write <address> <direct|shift|gradient-shift|fill|stack|double-stack|breathing|motion-point|inside-out|color-step|water-wave|flashing|static> <8-RRGGBB>\n  \
+         openrustygb set-crucial-mode --confirm-reversible-write <address> <direct|effect> <8-RRGGBB>"
+    );
+}
+
+fn enumerate_crucial() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if crucial_dram(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn one_crucial_bus() -> Result<(), Box<dyn Error>> {
+    match enumerate_crucial()?.len() {
+        0 => Err("Crucial DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Crucial DRAM SMBus candidate found; refusing to choose".into()),
+    }
+}
+
+fn probe_crucial() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_crucial()?;
+    if found.is_empty() {
+        println!("No Crucial DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!("Found Crucial DRAM SMBus PCI {vendor:04X}:{device:04X}");
+    }
+    println!(
+        "Probe read PCI sysfs only; DIMM addresses were not read and address 0x27 was not remapped."
+    );
+    Ok(())
+}
+
+fn refuse_crucial() -> Result<(), Box<dyn Error>> {
+    Err("Crucial DRAM lighting uses SMBus register writes; this command does not open an SMBus port".into())
+}
+
+fn crucial_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn dispatch_crucial_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, address, mode, colors @ ..]
+            if command == "set-crucial" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _address = parse_crucial_address(address)?;
+            let mode = crucial_mode_name(mode)
+                .ok_or_else(|| format!("unknown Crucial DRAM mode {mode}"))?;
+            one_crucial_bus()?;
+            let _plan = crucial_led_update(mode, &crucial_colors(colors)?)?;
+            refuse_crucial()?;
+            Ok(true)
+        }
+        [command, confirmation, address, mode, colors @ ..]
+            if command == "set-crucial-mode" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _address = parse_crucial_address(address)?;
+            let mode = crucial_mode_name(mode)
+                .ok_or_else(|| format!("unknown Crucial DRAM mode {mode}"))?;
+            one_crucial_bus()?;
+            let _plan = crucial_mode_update(mode, &crucial_colors(colors)?)?;
+            refuse_crucial()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_evga_turing_usage() {
+    eprintln!(
+        "  openrustygb probe-evga-turing\n  \
+         openrustygb set-evga-turing --confirm-reversible-write <brightness> RRGGBB\n  \
+         openrustygb set-evga-turing-mode --confirm-reversible-write <off|direct|spectrum|breathing|flashing> <brightness> <speed> [RRGGBB] [RRGGBB]\n  \
+         openrustygb save-evga-turing --confirm-persistent-write"
+    );
+}
+
+fn enumerate_evga_turing()
+-> Result<Vec<&'static openrustygb_driver_evga_turing_gpu::Detector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_evga_turing(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_evga_turing() -> Result<&'static openrustygb_driver_evga_turing_gpu::Detector, Box<dyn Error>>
+{
+    let found = enumerate_evga_turing()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "EVGA Turing PCI candidate not found".into(),
+            _ => "more than one EVGA Turing GPU found; refusing to choose".into(),
+        });
+    };
+    if row.address != EVGA_TURING_ADDRESS {
+        return Err("EVGA Turing detector address is not 0x49".into());
+    }
+    Ok(*row)
+}
+
+fn probe_evga_turing() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_evga_turing()?;
+    if found.is_empty() {
+        println!("No EVGA Turing PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            row.name,
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+            row.address
+        );
+    }
+    println!("Probe read PCI sysfs only; I2C port 1 was not checked and no register was read.");
+    Ok(())
+}
+
+fn refuse_evga_turing() -> Result<(), Box<dyn Error>> {
+    Err(
+        "EVGA Turing lighting uses SMBus byte writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_evga_turing_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, color]
+            if command == "set-evga-turing" && confirmation == "--confirm-reversible-write" =>
+        {
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let _row = one_evga_turing()?;
+            let _plan = evga_turing_direct(&[parse_rgb(color)?], brightness)?;
+            refuse_evga_turing()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-evga-turing-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = evga_turing_mode_name(mode)
+                .ok_or_else(|| format!("unknown EVGA Turing mode {mode}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u16_decimal(speed, "speed")?;
+            let _row = one_evga_turing()?;
+            let parsed = colors
+                .iter()
+                .map(|value| parse_rgb(value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let _plan = evga_turing_mode_command(mode, &parsed, speed, brightness)?;
+            refuse_evga_turing()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-evga-turing" && confirmation == "--confirm-persistent-write" =>
+        {
+            let _row = one_evga_turing()?;
+            let _plan = evga_turing_save();
+            refuse_evga_turing()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_zotac_blackwell_usage() {
+    eprintln!(
+        "  openrustygb probe-zotac-blackwell\n  \
+         openrustygb set-zotac-blackwell --confirm-persistent-write <zone> <mode> <brightness> <speed> <left|right> RRGGBB\n  \
+         openrustygb set-zotac-blackwell-all --confirm-persistent-write <mode> <brightness> <speed> <left|right> [RRGGBB ...]"
+    );
+}
+
+fn enumerate_zotac_blackwell()
+-> Result<Vec<&'static openrustygb_driver_zotac_blackwell_gpu::Detector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_zotac_blackwell(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_zotac_blackwell()
+-> Result<&'static openrustygb_driver_zotac_blackwell_gpu::Detector, Box<dyn Error>> {
+    let found = enumerate_zotac_blackwell()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "ZOTAC Blackwell PCI candidate not found".into(),
+            _ => "more than one ZOTAC Blackwell GPU found; refusing to choose".into(),
+        });
+    };
+    if row.address != ZOTAC_BLACKWELL_ADDRESS {
+        return Err("ZOTAC Blackwell detector address is not 0x4B".into());
+    }
+    Ok(*row)
+}
+
+fn probe_zotac_blackwell() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_zotac_blackwell()?;
+    if found.is_empty() {
+        println!("No ZOTAC Blackwell PCI candidate found.");
+    }
+    for row in found {
+        let zones = zotac_blackwell_zones(row.device, row.subsystem_device);
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X} zones {}",
+            row.name,
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+            row.address,
+            zones.join(", ")
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; register 0x10 was not read and the version block was not read."
+    );
+    Ok(())
+}
+
+fn zotac_blackwell_direction(name: &str) -> Result<u32, Box<dyn Error>> {
+    match name {
+        "left" => Ok(0),
+        "right" => Ok(1),
+        _ => Err("ZOTAC Blackwell direction must be left or right".into()),
+    }
+}
+
+fn refuse_zotac_blackwell() -> Result<(), Box<dyn Error>> {
+    Err(
+        "ZOTAC Blackwell lighting uses SMBus byte writes and commit 0x17; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_zotac_blackwell_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            zone,
+            mode,
+            brightness,
+            speed,
+            direction,
+            color,
+        ] if command == "set-zotac-blackwell" && confirmation == "--confirm-persistent-write" => {
+            let zone = zone
+                .parse::<usize>()
+                .map_err(|_| "ZOTAC Blackwell zone must be a number")?;
+            let mode = zotac_blackwell_mode(mode)
+                .ok_or_else(|| format!("unknown ZOTAC Blackwell mode {mode}"))?;
+            let apply = ZotacBlackwellApply {
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                ui_direction: zotac_blackwell_direction(direction)?,
+            };
+            let chosen = parse_rgb(color)?;
+            let row = one_zotac_blackwell()?;
+            let zones = zotac_blackwell_zones(row.device, row.subsystem_device);
+            let mut colors = vec![Rgb8::BLACK; zones.len()];
+            if zone < colors.len() {
+                colors[zone] = chosen;
+            }
+            let _plan = zotac_blackwell_zone(zone, zones.len(), mode, &colors, &[], apply)?;
+            refuse_zotac_blackwell()?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            colors @ ..,
+        ] if command == "set-zotac-blackwell-all"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            let mode = zotac_blackwell_mode(mode)
+                .ok_or_else(|| format!("unknown ZOTAC Blackwell mode {mode}"))?;
+            let apply = ZotacBlackwellApply {
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                ui_direction: zotac_blackwell_direction(direction)?,
+            };
+            let parsed = colors
+                .iter()
+                .map(|value| parse_rgb(value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let row = one_zotac_blackwell()?;
+            let zones = zotac_blackwell_zones(row.device, row.subsystem_device);
+            let _plan = zotac_blackwell_all(zones.len(), mode, &parsed, &[], apply)?;
+            refuse_zotac_blackwell()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_fusion2_gpu_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion2-gpu\n  \
+         openrustygb set-gigabyte-fusion2-gpu --confirm-reversible-write <address> <direct|pulse|flash|double-flash|color-cycle|gradient|wave|color-shift|tricolor> <brightness> <speed> <5-RRGGBB> [mode-RRGGBB ...]\n  \
+         openrustygb save-gigabyte-fusion2-gpu --confirm-persistent-write <address>"
+    );
+}
+
+fn enumerate_fusion2_gpu()
+-> Result<Vec<&'static openrustygb_driver_gigabyte_rgb_fusion2_gpu::Detector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        found.extend(match_fusion2_gpu(vendor, device, subvendor, subdevice));
+    }
+    Ok(found)
+}
+
+fn one_fusion2_gpu(
+    address: u8,
+) -> Result<&'static openrustygb_driver_gigabyte_rgb_fusion2_gpu::Detector, Box<dyn Error>> {
+    let found = enumerate_fusion2_gpu()?;
+    let mut devices = Vec::new();
+    for row in &found {
+        let key = (
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+        );
+        if !devices.contains(&key) {
+            devices.push(key);
+        }
+    }
+    let [device] = devices.as_slice() else {
+        return Err(match devices.len() {
+            0 => "Gigabyte Fusion 2 GPU PCI candidate not found".into(),
+            _ => "more than one Gigabyte Fusion 2 GPU found; refusing to choose".into(),
+        });
+    };
+    let rows: Vec<_> = found
+        .iter()
+        .copied()
+        .filter(|row| {
+            (
+                row.vendor,
+                row.device,
+                row.subsystem_vendor,
+                row.subsystem_device,
+            ) == *device
+                && row.address == address
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(
+            "Gigabyte Fusion 2 GPU address does not match one detector row for this card".into(),
+        );
+    };
+    Ok(*row)
+}
+
+fn probe_fusion2_gpu() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_fusion2_gpu()?;
+    if found.is_empty() {
+        println!("No Gigabyte Fusion 2 GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            row.name,
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+            row.address
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; the AB identity block was not written and no I2C block was read."
+    );
+    Ok(())
+}
+
+fn parse_fusion2_address(text: &str) -> Result<u8, Box<dyn Error>> {
+    let parsed = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u8::from_str_radix(hex, 16)
+    } else {
+        text.parse()
+    };
+    parsed.map_err(|_| "Gigabyte Fusion 2 GPU address must be a byte".into())
+}
+
+fn refuse_fusion2_gpu() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gigabyte Fusion 2 GPU lighting uses raw I2C blocks; this command does not open an I2C port"
+            .into(),
+    )
+}
+
+fn dispatch_fusion2_gpu_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            address,
+            mode,
+            brightness,
+            speed,
+            colors @ ..,
+        ] if command == "set-gigabyte-fusion2-gpu"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let address = parse_fusion2_address(address)?;
+            let mode = fusion2_gpu_mode(mode)
+                .ok_or_else(|| format!("unknown Gigabyte Fusion 2 GPU mode {mode}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            if colors.len() < 5 {
+                return Err("Gigabyte Fusion 2 GPU update needs five zone colors".into());
+            }
+            let parsed = colors
+                .iter()
+                .map(|value| parse_rgb(value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let specific = mode == FUSION2_GPU_SHIFT || mode == FUSION2_GPU_TRICOLOR;
+            if !specific && parsed.len() != 5 {
+                return Err("this Gigabyte Fusion 2 GPU mode uses five zone colors".into());
+            }
+            let (zone_colors, mode_colors) = if specific {
+                (parsed[..5].to_vec(), parsed[5..].to_vec())
+            } else {
+                (parsed, Vec::new())
+            };
+            let _row = one_fusion2_gpu(address)?;
+            let mut state = Fusion2GpuState::default();
+            let _plan = fusion2_gpu_update(
+                &mut state,
+                mode,
+                &zone_colors,
+                &mode_colors,
+                speed,
+                brightness,
+            )?;
+            refuse_fusion2_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, address]
+            if command == "save-gigabyte-fusion2-gpu"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let address = parse_fusion2_address(address)?;
+            let _row = one_fusion2_gpu(address)?;
+            let _plan = fusion2_gpu_save();
+            refuse_fusion2_gpu()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_gainward_usage() {
+    eprintln!(
+        "  openrustygb probe-gainward-gpu\n  \
+         openrustygb set-gainward-v1 --confirm-reversible-write [RRGGBB ...]\n  \
+         openrustygb set-gainward-v2 --confirm-reversible-write [RRGGBB ...]\n  \
+         openrustygb set-gainward-v2-mode --confirm-reversible-write <static|breathing|rainbow|strobe> <speed> <left|right> [RRGGBB ...]"
+    );
+}
+
+fn enumerate_gainward()
+-> Result<Vec<&'static openrustygb_driver_gainward_gpu::Detector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_gainward(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_gainward(
+    address: u8,
+) -> Result<&'static openrustygb_driver_gainward_gpu::Detector, Box<dyn Error>> {
+    let rows: Vec<_> = enumerate_gainward()?
+        .into_iter()
+        .filter(|row| row.address == address)
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(match rows.len() {
+            0 => format!("Gainward GPU address {address:#04X} PCI candidate not found").into(),
+            _ => "more than one Gainward GPU with that address found; refusing to choose".into(),
+        });
+    };
+    Ok(*row)
+}
+
+fn probe_gainward() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_gainward()?;
+    if found.is_empty() {
+        println!("No Gainward GPU PCI candidate found.");
+    }
+    for row in found {
+        let version = if row.address == GAINWARD_V1 {
+            "v1"
+        } else {
+            "v2"
+        };
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X} {version}",
+            row.name,
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+            row.address
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; the v1 quick write was not sent and v2 registers 0x00 and 0xE0 were not read."
+    );
+    Ok(())
+}
+
+fn gainward_direction(name: &str) -> Result<u32, Box<dyn Error>> {
+    match name {
+        "left" => Ok(0),
+        "right" => Ok(1),
+        _ => Err("Gainward direction must be left or right".into()),
+    }
+}
+
+fn gainward_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn refuse_gainward() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gainward GPU lighting uses SMBus byte writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_gainward_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-gainward-v1" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _row = one_gainward(GAINWARD_V1)?;
+            let _plan = gainward_v1_colors(&gainward_colors(colors)?);
+            refuse_gainward()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-gainward-v2" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _row = one_gainward(GAINWARD_V2)?;
+            let _plan = gainward_v2_leds(&gainward_colors(colors)?);
+            refuse_gainward()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, direction, colors @ ..]
+            if command == "set-gainward-v2-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode =
+                gainward_v2_mode(mode).ok_or_else(|| format!("unknown Gainward v2 mode {mode}"))?;
+            let speed = parse_u32_decimal(speed, "speed")?;
+            let direction = gainward_direction(direction)?;
+            let _row = one_gainward(GAINWARD_V2)?;
+            let _plan = gainward_v2_mode_update(mode, speed, direction, &gainward_colors(colors)?)?;
+            refuse_gainward()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_fusion2_smbus_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion2-smbus\n  \
+         openrustygb set-gigabyte-fusion2-smbus --confirm-reversible-write <zone-0-9> <mode> <brightness> <speed> RRGGBB\n  \
+         openrustygb set-gigabyte-fusion2-smbus-all --confirm-reversible-write <mode> <brightness> <speed> <10-RRGGBB>"
+    );
+}
+
+fn fusion2_smbus_dmi() -> (String, String) {
+    let vendor = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_vendor").unwrap_or_default();
+    let board = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_name").unwrap_or_default();
+    (vendor, board)
+}
+
+fn enumerate_fusion2_smbus() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if fusion2_smbus_mobo(vendor, device) && subvendor == FUSION2_SMBUS_SUBSYSTEM {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn one_fusion2_smbus() -> Result<(), Box<dyn Error>> {
+    let (vendor, board) = fusion2_smbus_dmi();
+    if !fusion2_smbus_board(&vendor, &board) {
+        return Err("Gigabyte Fusion 2 SMBus board was not found in the built-in list".into());
+    }
+    match enumerate_fusion2_smbus()?.len() {
+        0 => Err("Gigabyte Fusion 2 SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => {
+            Err("more than one Gigabyte Fusion 2 SMBus candidate found; refusing to choose".into())
+        }
+    }
+}
+
+fn probe_fusion2_smbus() -> Result<(), Box<dyn Error>> {
+    let (vendor, board) = fusion2_smbus_dmi();
+    if fusion2_smbus_board(&vendor, &board) {
+        println!("DMI board {board} is in the Fusion 2 SMBus list.");
+    } else {
+        println!("DMI board {board:?} from {vendor:?} is not in the Fusion 2 SMBus list.");
+    }
+    let found = enumerate_fusion2_smbus()?;
+    if found.is_empty() {
+        println!("No Gigabyte Fusion 2 SMBus PCI candidate found.");
+    }
+    for (pci_vendor, device) in found {
+        println!("Found Gigabyte Fusion 2 SMBus PCI {pci_vendor:04X}:{device:04X}");
+    }
+    println!(
+        "Probe read DMI and PCI sysfs only; I2C adapter names were not checked and address 0x68 was not quick-written."
+    );
+    Ok(())
+}
+
+fn fusion2_smbus_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn refuse_fusion2_smbus() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gigabyte Fusion 2 SMBus lighting uses block and word writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_fusion2_smbus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, mode, brightness, speed, color]
+            if command == "set-gigabyte-fusion2-smbus"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let zone = zone
+                .parse::<usize>()
+                .map_err(|_| "Gigabyte Fusion 2 SMBus zone must be a number")?;
+            let mode = fusion2_smbus_mode(mode)
+                .ok_or_else(|| format!("unknown Gigabyte Fusion 2 SMBus mode {mode}"))?;
+            let brightness = u32::from(parse_u8_decimal(brightness, "brightness")?);
+            let speed = parse_u32_decimal(speed, "speed")?;
+            one_fusion2_smbus()?;
+            let mut bank = Fusion2SmbusBank::default();
+            let _plan =
+                fusion2_smbus_zone(&mut bank, zone, mode, brightness, speed, parse_rgb(color)?)?;
+            refuse_fusion2_smbus()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-gigabyte-fusion2-smbus-all"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = fusion2_smbus_mode(mode)
+                .ok_or_else(|| format!("unknown Gigabyte Fusion 2 SMBus mode {mode}"))?;
+            let brightness = u32::from(parse_u8_decimal(brightness, "brightness")?);
+            let speed = parse_u32_decimal(speed, "speed")?;
+            let parsed = fusion2_smbus_colors(colors)?;
+            if parsed.len() != 10 {
+                return Err("Gigabyte Fusion 2 SMBus all-zone update needs 10 colors".into());
+            }
+            one_fusion2_smbus()?;
+            let mut bank = Fusion2SmbusBank::default();
+            let _plan = fusion2_smbus_leds(&mut bank, mode, brightness, speed, &parsed)?;
+            refuse_fusion2_smbus()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_patriot_viper_usage() {
+    eprintln!(
+        "  openrustygb probe-patriot-viper\n  \
+         openrustygb set-patriot-viper-direct --confirm-reversible-write <5-RRGGBB>\n  \
+         openrustygb set-patriot-viper-effect --confirm-reversible-write <mode> <speed> <5-RRGGBB>\n  \
+         openrustygb set-patriot-viper-mode --confirm-reversible-write <direct|dark|breathing|viper|heartbeat|marquee|raindrop|aurora|neon> <speed>"
+    );
+}
+
+fn enumerate_patriot_viper() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if patriot_dram(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn one_patriot_viper() -> Result<(), Box<dyn Error>> {
+    match enumerate_patriot_viper()?.len() {
+        0 => Err("Patriot Viper DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => {
+            Err("more than one Patriot Viper DRAM SMBus candidate found; refusing to choose".into())
+        }
+    }
+}
+
+fn probe_patriot_viper() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_patriot_viper()?;
+    if found.is_empty() {
+        println!("No Patriot Viper DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!("Found Patriot Viper DRAM SMBus PCI {vendor:04X}:{device:04X}");
+    }
+    println!(
+        "Probe read PCI sysfs only; address {PATRIOT_ADDRESS:#04X} was not quick-written and SPD manufacturer bytes were not read."
+    );
+    Ok(())
+}
+
+fn patriot_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn patriot_mode_spec(
+    name: &str,
+) -> Result<&'static openrustygb_driver_patriot_viper::ModeSpec, Box<dyn Error>> {
+    patriot_mode(name).ok_or_else(|| format!("unknown Patriot Viper mode {name}").into())
+}
+
+fn patriot_stored_speed(mode: u8, requested: u8) -> u8 {
+    let table = patriot_table(mode);
+    if table.speed == -1 {
+        requested
+    } else {
+        u8::try_from(table.speed).unwrap_or(0)
+    }
+}
+
+fn refuse_patriot_viper() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Patriot Viper lighting uses SMBus byte writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_patriot_viper_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-patriot-viper-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            one_patriot_viper()?;
+            let _plan = patriot_direct(&patriot_colors(colors)?)?;
+            refuse_patriot_viper()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, colors @ ..]
+            if command == "set-patriot-viper-effect"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec = patriot_mode_spec(mode)?;
+            if spec.value == PATRIOT_UI_DIRECT {
+                return Err("Patriot Viper direct colors use set-patriot-viper-direct".into());
+            }
+            let mode = u8::try_from(spec.value).unwrap_or(0);
+            let requested = parse_u8_decimal(speed, "speed")?;
+            one_patriot_viper()?;
+            let _plan = patriot_effect(
+                mode,
+                patriot_stored_speed(mode, requested),
+                &patriot_colors(colors)?,
+            )?;
+            refuse_patriot_viper()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed]
+            if command == "set-patriot-viper-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec = patriot_mode_spec(mode)?;
+            let requested = parse_u8_decimal(speed, "speed")?;
+            one_patriot_viper()?;
+            let _plan = patriot_mode_command(spec, requested);
+            refuse_patriot_viper()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_hyperx_dram_usage() {
+    eprintln!(
+        "  openrustygb probe-hyperx-dram\n  \
+         openrustygb set-hyperx-dram --confirm-reversible-write <slot-mask> <direct|effect> [RRGGBB...]\n  \
+         openrustygb set-hyperx-dram-mode --confirm-reversible-write <slot-mask> <mode> <speed> <specific|random|none> [RRGGBB]"
+    );
+}
+
+fn enumerate_hyperx_dram() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if hyperx_dram_pci(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn one_hyperx_dram() -> Result<(), Box<dyn Error>> {
+    match enumerate_hyperx_dram()?.len() {
+        0 => Err("HyperX DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one HyperX DRAM SMBus candidate found; refusing to choose".into()),
+    }
+}
+
+fn probe_hyperx_dram() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_hyperx_dram()?;
+    if found.is_empty() {
+        println!("No HyperX DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!("Found HyperX DRAM SMBus PCI {vendor:04X}:{device:04X}");
+    }
+    println!(
+        "Probe read PCI sysfs only; address {HYPERX_DRAM_ADDRESS:#04X} was not read with a receive byte and SPD was not read, so the Fury or Predator name was not chosen."
+    );
+    Ok(())
+}
+
+fn hyperx_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn parse_hyperx_mask(text: &str) -> Result<u8, Box<dyn Error>> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u8::from_str_radix(hex, 16)
+            .map_err(|_| -> Box<dyn Error> { format!("invalid HyperX slot mask {text}").into() });
+    }
+    parse_u8_decimal(text, "slot mask")
+}
+
+fn hyperx_color_mode(name: &str) -> Result<u32, Box<dyn Error>> {
+    match name {
+        "specific" => Ok(HYPERX_COLOR_SPECIFIC),
+        "random" => Ok(HYPERX_COLOR_RANDOM),
+        "none" => Ok(HYPERX_COLOR_NONE),
+        _ => Err(format!("unknown HyperX DRAM color mode {name}").into()),
+    }
+}
+
+fn refuse_hyperx_dram() -> Result<(), Box<dyn Error>> {
+    Err(
+        "HyperX DRAM lighting uses SMBus byte writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_hyperx_dram_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mask, kind, colors @ ..]
+            if command == "set-hyperx-dram" && confirmation == "--confirm-reversible-write" =>
+        {
+            let mask = parse_hyperx_mask(mask)?;
+            let parsed = hyperx_colors(colors)?;
+            one_hyperx_dram()?;
+            match kind.as_str() {
+                "direct" => {
+                    let _plan = hyperx_direct(mask, &parsed)?;
+                }
+                "effect" => {
+                    let _plan = hyperx_effect(&parsed)?;
+                }
+                _ => return Err(format!("unknown HyperX DRAM update {kind}").into()),
+            }
+            refuse_hyperx_dram()?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mask,
+            mode,
+            speed,
+            color_mode,
+            colors @ ..,
+        ] if command == "set-hyperx-dram-mode" && confirmation == "--confirm-reversible-write" => {
+            let _mask = parse_hyperx_mask(mask)?;
+            let spec =
+                hyperx_mode(mode).ok_or_else(|| format!("unknown HyperX DRAM mode {mode}"))?;
+            let speed = parse_u16_decimal(speed, "speed")?;
+            let color_mode = hyperx_color_mode(color_mode)?;
+            let parsed = hyperx_colors(colors)?;
+            one_hyperx_dram()?;
+            let _plan = hyperx_mode_update(spec.value, color_mode, speed, &parsed)?;
+            refuse_hyperx_dram()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_zotac_v2_usage() {
+    eprintln!(
+        "  openrustygb probe-zotac-v2\n  \
+         openrustygb set-zotac-v2 --confirm-persistent-write <version> <mode> <brightness> <speed> <left|right> [RRGGBB...]"
+    );
+}
+
+fn enumerate_zotac_v2()
+-> Result<Vec<&'static openrustygb_driver_zotac_v2_gpu::PciCard>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_zotac_v2(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_zotac_v2() -> Result<&'static openrustygb_driver_zotac_v2_gpu::PciCard, Box<dyn Error>> {
+    let found = enumerate_zotac_v2()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "ZOTAC V2 GPU PCI candidate not found".into(),
+            _ => "more than one ZOTAC V2 GPU found; refusing to choose".into(),
+        });
+    };
+    Ok(*row)
+}
+
+fn probe_zotac_v2() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_zotac_v2()?;
+    if found.is_empty() {
+        println!("No ZOTAC V2 GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {ZOTAC_V2_ADDRESS:02X}",
+            row.name,
+            openrustygb_driver_zotac_v2_gpu::NVIDIA_VENDOR,
+            row.device,
+            openrustygb_driver_zotac_v2_gpu::ZOTAC_SUBVENDOR,
+            row.subdevice
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; address {ZOTAC_V2_ADDRESS:#04X} was not read and the version block was not written, so the zone count was not chosen."
+    );
+    Ok(())
+}
+
+fn zotac_v2_direction(name: &str) -> Result<u32, Box<dyn Error>> {
+    match name {
+        "left" => Ok(0),
+        "right" => Ok(1),
+        _ => Err("ZOTAC V2 direction must be left or right".into()),
+    }
+}
+
+fn refuse_zotac_v2() -> Result<(), Box<dyn Error>> {
+    Err(
+        "ZOTAC V2 lighting uses raw I2C block writes; this command does not open an I2C port"
+            .into(),
+    )
+}
+
+fn dispatch_zotac_v2_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [
+        command,
+        confirmation,
+        version,
+        mode,
+        brightness,
+        speed,
+        direction,
+        colors @ ..,
+    ] = args
+    else {
+        return Ok(false);
+    };
+    if command != "set-zotac-v2" || confirmation != "--confirm-persistent-write" {
+        return Ok(false);
+    }
+    let config = zotac_v2_config(version)
+        .ok_or_else(|| format!("unknown ZOTAC V2 controller version {version}"))?;
+    let spec =
+        zotac_v2_mode(config.zones, mode).ok_or_else(|| format!("unknown ZOTAC V2 mode {mode}"))?;
+    let brightness = parse_u8_decimal(brightness, "brightness")?;
+    let speed = parse_u8_decimal(speed, "speed")?;
+    let direction = zotac_v2_direction(direction)?;
+    let parsed = colors
+        .iter()
+        .map(|value| parse_rgb(value))
+        .collect::<Result<Vec<_>, _>>()?;
+    let _row = one_zotac_v2()?;
+    let _plan = zotac_v2_update(
+        config.zones,
+        config.external,
+        spec,
+        brightness,
+        speed,
+        direction,
+        &parsed,
+    )?;
+    refuse_zotac_v2()?;
+    Ok(true)
+}
+
+fn print_galax_usage() {
+    eprintln!(
+        "  openrustygb probe-galax-gpu\n  \
+         openrustygb set-galax-v1 --confirm-reversible-write <direct|breathing|rainbow|cycle-breathing> RRGGBB\n  \
+         openrustygb set-galax-v2-mode --confirm-reversible-write <direct|breathing|rainbow|external-sync|off> <brightness> <speed>\n  \
+         openrustygb set-galax-v2-color --confirm-reversible-write RRGGBB\n  \
+         openrustygb save-galax-v2 --confirm-persistent-write <mode> <brightness> <speed>"
+    );
+}
+
+fn enumerate_galax() -> Result<Vec<&'static openrustygb_driver_galax_gpu::PciCard>, Box<dyn Error>>
+{
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_galax(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_galax(kind: GalaxProtocol) -> Result<u8, Box<dyn Error>> {
+    let found = enumerate_galax()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "Galax GPU PCI candidate not found".into(),
+            _ => "more than one Galax GPU found; refusing to choose".into(),
+        });
+    };
+    let found_kind =
+        galax_protocol(row.address).ok_or("Galax detector address is not a known protocol")?;
+    if found_kind != kind {
+        return Err("Galax GPU protocol does not match this command".into());
+    }
+    Ok(row.address)
+}
+
+fn probe_galax() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_galax()?;
+    if found.is_empty() {
+        println!("No Galax GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            row.name,
+            openrustygb_driver_galax_gpu::NVIDIA_VENDOR,
+            row.device,
+            openrustygb_driver_galax_gpu::NVIDIA_VENDOR,
+            row.subdevice,
+            row.address
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; registers 00 and 01 were not read, so the controller was not confirmed."
+    );
+    Ok(())
+}
+
+fn galax_v2_levels(brightness: &str, speed: &str) -> Result<(u8, u8), Box<dyn Error>> {
+    Ok((
+        parse_u8_decimal(brightness, "brightness")?,
+        parse_u8_decimal(speed, "speed")?,
+    ))
+}
+
+fn refuse_galax() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Galax GPU lighting uses SMBus byte writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_galax_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, color]
+            if command == "set-galax-v1" && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec =
+                galax_v1_mode(mode).ok_or_else(|| format!("unknown Galax v1 mode {mode}"))?;
+            let parsed = parse_rgb(color)?;
+            let _address = one_galax(GalaxProtocol::V1)?;
+            let _plan = galax_v1_command(spec.value, &[parsed])?;
+            refuse_galax()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed]
+            if command == "set-galax-v2-mode" && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec =
+                galax_v2_mode(mode).ok_or_else(|| format!("unknown Galax v2 mode {mode}"))?;
+            let (brightness, speed) = galax_v2_levels(brightness, speed)?;
+            let _address = one_galax(GalaxProtocol::V2)?;
+            let _plan = galax_v2_mode_writes(spec.value, speed, brightness);
+            refuse_galax()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-galax-v2-color" && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb(color)?;
+            let _address = one_galax(GalaxProtocol::V2)?;
+            let _plan = galax_v2_color(&[parsed])?;
+            refuse_galax()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed]
+            if command == "save-galax-v2" && confirmation == "--confirm-persistent-write" =>
+        {
+            let spec =
+                galax_v2_mode(mode).ok_or_else(|| format!("unknown Galax v2 mode {mode}"))?;
+            let (brightness, speed) = galax_v2_levels(brightness, speed)?;
+            let _address = one_galax(GalaxProtocol::V2)?;
+            let _plan = galax_v2_save(spec.value, speed, brightness);
+            refuse_galax()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_fusion2_blackwell_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion2-blackwell\n  \
+         openrustygb set-gigabyte-fusion2-blackwell --confirm-reversible-write <zone> <mode> <brightness> <speed> [RRGGBB...]\n  \
+         openrustygb set-gigabyte-fusion2-blackwell-all --confirm-reversible-write <mode> <brightness> <speed> [RRGGBB...]\n  \
+         openrustygb save-gigabyte-fusion2-blackwell --confirm-persistent-write"
+    );
+}
+
+fn enumerate_fusion2_blackwell() -> Result<
+    Vec<&'static openrustygb_driver_gigabyte_rgb_fusion2_blackwell_gpu::PciCard>,
+    Box<dyn Error>,
+> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_fusion2_blackwell(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_fusion2_blackwell()
+-> Result<&'static openrustygb_driver_gigabyte_rgb_fusion2_blackwell_gpu::PciCard, Box<dyn Error>> {
+    let found = enumerate_fusion2_blackwell()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "Gigabyte Fusion 2 Blackwell GPU PCI candidate not found".into(),
+            _ => "more than one Gigabyte Fusion 2 Blackwell GPU found; refusing to choose".into(),
+        });
+    };
+    Ok(*row)
+}
+
+fn probe_fusion2_blackwell() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_fusion2_blackwell()?;
+    if found.is_empty() {
+        println!("No Gigabyte Fusion 2 Blackwell GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {FUSION2_BLACKWELL_ADDRESS:02X} layout {}",
+            row.name,
+            row.vendor,
+            row.device,
+            openrustygb_driver_gigabyte_rgb_fusion2_blackwell_gpu::GIGABYTE_SUBVENDOR,
+            row.subdevice,
+            row.layout
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; address {FUSION2_BLACKWELL_ADDRESS:#04X} was not written and the 4-byte reply was not read. The AMD bus-name check was not applied."
+    );
+    Ok(())
+}
+
+fn fusion2_blackwell_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn fusion2_blackwell_levels(brightness: &str, speed: &str) -> Result<(u8, u8), Box<dyn Error>> {
+    Ok((
+        parse_u8_decimal(brightness, "brightness")?,
+        parse_u8_decimal(speed, "speed")?,
+    ))
+}
+
+fn refuse_fusion2_blackwell() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gigabyte Fusion 2 Blackwell lighting uses raw I2C block writes; this command does not open an I2C port"
+            .into(),
+    )
+}
+
+fn dispatch_fusion2_blackwell_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            zone,
+            mode,
+            brightness,
+            speed,
+            colors @ ..,
+        ] if command == "set-gigabyte-fusion2-blackwell"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let zone = parse_u8_decimal(zone, "zone")?;
+            let (brightness, speed) = fusion2_blackwell_levels(brightness, speed)?;
+            let parsed = fusion2_blackwell_colors(colors)?;
+            let row = one_fusion2_blackwell()?;
+            let spec = fusion2_blackwell_mode(row.layout, mode)
+                .ok_or_else(|| format!("unknown Gigabyte Fusion 2 Blackwell mode {mode}"))?;
+            let count = if parsed.len() == 1 {
+                0
+            } else {
+                u8::try_from(parsed.len()).unwrap_or(u8::MAX)
+            };
+            let mut stored = [Rgb8::BLACK; 6];
+            let _plan = fusion2_blackwell_zone(
+                row.layout,
+                zone,
+                spec.value,
+                (speed, brightness),
+                count,
+                &parsed,
+                &mut stored,
+            )?;
+            refuse_fusion2_blackwell()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-gigabyte-fusion2-blackwell-all"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let (brightness, speed) = fusion2_blackwell_levels(brightness, speed)?;
+            let parsed = fusion2_blackwell_colors(colors)?;
+            let row = one_fusion2_blackwell()?;
+            let spec = fusion2_blackwell_mode(row.layout, mode)
+                .ok_or_else(|| format!("unknown Gigabyte Fusion 2 Blackwell mode {mode}"))?;
+            let expected = fusion2_blackwell_led_count(row.layout)
+                .ok_or("Gigabyte Fusion 2 Blackwell layout is not registered")?;
+            if parsed.len() != expected {
+                return Err(
+                    "Gigabyte Fusion 2 Blackwell all-zone update needs one color per LED".into(),
+                );
+            }
+            let mode_colors = if spec.color_mode == FUSION2_BLACKWELL_SPECIFIC {
+                vec![Rgb8::BLACK; usize::from(spec.colors)]
+            } else {
+                Vec::new()
+            };
+            let mut stored = [Rgb8::BLACK; 6];
+            let _plan = fusion2_blackwell_update(
+                row.layout,
+                spec,
+                speed,
+                brightness,
+                &parsed,
+                &mode_colors,
+                &mut stored,
+            )?;
+            refuse_fusion2_blackwell()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-gigabyte-fusion2-blackwell"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let _row = one_fusion2_blackwell()?;
+            let _plan = fusion2_blackwell_save();
+            refuse_fusion2_blackwell()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_tforce_xtreem_usage() {
+    eprintln!(
+        "  openrustygb probe-tforce-xtreem\n  \
+         openrustygb set-tforce-xtreem-direct --confirm-reversible-write <address> <15-RRGGBB>\n  \
+         openrustygb set-tforce-xtreem-effect --confirm-reversible-write <address> <15-RRGGBB>\n  \
+         openrustygb set-tforce-xtreem-mode --confirm-reversible-write <address> <mode> <speed> <left|right> <per-led|random|none>"
+    );
+}
+
+fn enumerate_tforce_xtreem() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if xtreem_dram(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn one_tforce_xtreem() -> Result<(), Box<dyn Error>> {
+    match enumerate_tforce_xtreem()?.len() {
+        0 => Err("T-Force Xtreem DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err(
+            "more than one T-Force Xtreem DRAM SMBus candidate found; refusing to choose".into(),
+        ),
+    }
+}
+
+fn probe_tforce_xtreem() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_tforce_xtreem()?;
+    if found.is_empty() {
+        println!("No T-Force Xtreem DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!("Found T-Force Xtreem DRAM SMBus PCI {vendor:04X}:{device:04X}");
+    }
+    println!(
+        "Probe read PCI sysfs only; address {XTREEM_REMAP:#04X} was not tested, SPD was not read, the 13 module addresses were not scanned, and no remap writes were sent."
+    );
+    Ok(())
+}
+
+fn xtreem_address(text: &str) -> Result<u8, Box<dyn Error>> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u8::from_str_radix(hex, 16).map_err(|_| -> Box<dyn Error> {
+            format!("invalid T-Force Xtreem address {text}").into()
+        });
+    }
+    parse_u8_decimal(text, "address")
+}
+
+fn xtreem_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn xtreem_direction(name: &str) -> Result<u32, Box<dyn Error>> {
+    match name {
+        "left" => Ok(0),
+        "right" => Ok(1),
+        _ => Err("T-Force Xtreem direction must be left or right".into()),
+    }
+}
+
+fn xtreem_color_mode(name: &str) -> Result<u32, Box<dyn Error>> {
+    match name {
+        "per-led" => Ok(XTREEM_COLOR_PER_LED),
+        "random" => Ok(XTREEM_COLOR_RANDOM),
+        "none" => Ok(XTREEM_COLOR_NONE),
+        _ => Err(format!("unknown T-Force Xtreem color mode {name}").into()),
+    }
+}
+
+fn refuse_tforce_xtreem() -> Result<(), Box<dyn Error>> {
+    Err("T-Force Xtreem lighting uses SMBus ENE register writes; this command does not open an SMBus port".into())
+}
+
+fn dispatch_tforce_xtreem_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, address, colors @ ..]
+            if (command == "set-tforce-xtreem-direct" || command == "set-tforce-xtreem-effect")
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let address = xtreem_address(address)?;
+            let parsed = xtreem_colors(colors)?;
+            one_tforce_xtreem()?;
+            let _plan = if *command == "set-tforce-xtreem-direct" {
+                xtreem_direct(address, &parsed)?
+            } else {
+                xtreem_effect(address, &parsed)?
+            };
+            refuse_tforce_xtreem()?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            address,
+            mode,
+            speed,
+            direction,
+            color_mode,
+        ] if command == "set-tforce-xtreem-mode"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let address = xtreem_address(address)?;
+            if !xtreem_module(address) {
+                return Err("T-Force Xtreem address is not one of the 13 module addresses".into());
+            }
+            let spec =
+                xtreem_mode(mode).ok_or_else(|| format!("unknown T-Force Xtreem mode {mode}"))?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let direction = xtreem_direction(direction)?;
+            let color_mode = xtreem_color_mode(color_mode)?;
+            one_tforce_xtreem()?;
+            let _plan = xtreem_mode_update(address, spec, speed, direction, color_mode);
+            refuse_tforce_xtreem()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_sapphire_usage() {
+    eprintln!(
+        "  openrustygb probe-sapphire-gpu\n  \
+         openrustygb set-sapphire-v1-mode --confirm-reversible-write <mode> <brightness>\n  \
+         openrustygb set-sapphire-v1-color --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-sapphire-v3-mode --confirm-reversible-write <mode> <speed>\n  \
+         openrustygb set-sapphire-v3-color --confirm-reversible-write RRGGBB"
+    );
+}
+
+fn enumerate_sapphire()
+-> Result<Vec<&'static openrustygb_driver_sapphire_gpu::PciCard>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_sapphire(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    Ok(found)
+}
+
+fn one_sapphire(kind: SapphireProtocol) -> Result<u8, Box<dyn Error>> {
+    let found = enumerate_sapphire()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "Sapphire GPU PCI candidate not found".into(),
+            _ => "more than one Sapphire GPU found; refusing to choose".into(),
+        });
+    };
+    if row.protocol != kind {
+        return Err("Sapphire GPU protocol does not match this command".into());
+    }
+    Ok(sapphire_address(kind))
+}
+
+fn probe_sapphire() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_sapphire()?;
+    if found.is_empty() {
+        println!("No Sapphire GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            row.name,
+            openrustygb_driver_sapphire_gpu::AMD_VENDOR,
+            row.device,
+            row.subvendor,
+            row.subdevice,
+            sapphire_address(row.protocol)
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; the receive-byte was not read and the AMD bus-name check was not applied."
+    );
+    Ok(())
+}
+
+fn refuse_sapphire() -> Result<(), Box<dyn Error>> {
+    Err("Sapphire Nitro Glow lighting uses SMBus byte writes; this command does not open an SMBus port".into())
+}
+
+fn dispatch_sapphire_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, brightness]
+            if command == "set-sapphire-v1-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec =
+                sapphire_v1_mode(mode).ok_or_else(|| format!("unknown Sapphire V1 mode {mode}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let _address = one_sapphire(SapphireProtocol::V1)?;
+            let _plan = sapphire_v1_mode_writes(spec.value, brightness);
+            refuse_sapphire()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-sapphire-v1-color"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb(color)?;
+            let _address = one_sapphire(SapphireProtocol::V1)?;
+            let _plan = sapphire_v1_color(parsed);
+            refuse_sapphire()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed]
+            if command == "set-sapphire-v3-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec =
+                sapphire_v3_mode(mode).ok_or_else(|| format!("unknown Sapphire V3 mode {mode}"))?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let _address = one_sapphire(SapphireProtocol::V3)?;
+            let _plan = sapphire_v3_mode_writes(spec.value, speed)?;
+            refuse_sapphire()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-sapphire-v3-color"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb(color)?;
+            let _address = one_sapphire(SapphireProtocol::V3)?;
+            let _plan = sapphire_v3_color(parsed);
+            refuse_sapphire()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_asus_tuf_usage() {
+    println!(
+        "  openrustygb probe-asus-tuf-laptop\n  \
+         openrustygb set-asus-tuf-linux-direct --confirm-reversible-write <brightness> RRGGBB\n  \
+         openrustygb set-asus-tuf-linux-mode --confirm-persistent-write <static|breathing|spectrum-cycle|flashing> <brightness> <speed> RRGGBB\n  \
+         openrustygb set-asus-tuf-wmi --confirm-reversible-write <static|breathing|color-cycle|strobing> <speed> RRGGBB\n  \
+         openrustygb set-asus-tuf-wmi-mode --confirm-persistent-write <mode> <brightness> <speed> RRGGBB\n  \
+         openrustygb save-asus-tuf-wmi --confirm-persistent-write <mode> <speed> RRGGBB\n  \
+         openrustygb set-asus-tuf-wmi-power --confirm-reversible-write <boot-0-or-1> <awake> <sleep> <shutdown>\n  \
+         openrustygb save-asus-tuf-wmi-power --confirm-persistent-write <boot-0-or-1> <awake> <sleep> <shutdown>\n  \
+         openrustygb set-asus-tuf-wmi-fan --confirm-reversible-write <normal|turbo|silent|integer>"
+    );
+}
+
+fn probe_asus_tuf() {
+    if Path::new(TUF_LINUX_MODE_PATH).exists() {
+        println!("Found ASUS TUF Laptop Keyboard sysfs {TUF_LINUX_MODE_PATH}");
+    } else {
+        println!("No ASUS TUF Laptop sysfs candidate found.");
+    }
+    println!(
+        "Probe checked whether the Linux mode file exists. It did not write that file or the brightness file, and it did not open ATKACPI."
+    );
+}
+
+fn tuf_linux_present() -> Result<(), Box<dyn Error>> {
+    if Path::new(TUF_LINUX_MODE_PATH).exists() {
+        Ok(())
+    } else {
+        Err("ASUS TUF Laptop sysfs candidate not found".into())
+    }
+}
+
+fn refuse_tuf_linux() -> Result<(), Box<dyn Error>> {
+    Err(
+        "ASUS TUF Laptop lighting writes the asus-nb-wmi sysfs files; this command does not open them"
+            .into(),
+    )
+}
+
+fn refuse_tuf_wmi() -> Result<(), Box<dyn Error>> {
+    Err("ASUS TUF WMI lighting uses ATKACPI; this command does not open \\\\.\\ATKACPI".into())
+}
+
+fn tuf_has_speed(flags: u32) -> bool {
+    (flags & TUF_FLAG_SPEED) != 0
+}
+
+fn tuf_power_flags(
+    boot: &str,
+    awake: &str,
+    sleep: &str,
+    shutdown: &str,
+    save: bool,
+) -> Result<u8, Box<dyn Error>> {
+    let mut flags = 0u8;
+    for (text, bit, name) in [
+        (boot, TUF_POWER_BOOT, "boot"),
+        (awake, TUF_POWER_AWAKE, "awake"),
+        (sleep, TUF_POWER_SLEEP, "sleep"),
+        (shutdown, TUF_POWER_SHUTDOWN, "shutdown"),
+    ] {
+        match text {
+            "1" => flags |= bit,
+            "0" => {}
+            _ => return Err(format!("{name} must be 0 or 1").into()),
+        }
+    }
+    if save {
+        flags |= TUF_POWER_SAVE;
+    }
+    Ok(flags)
+}
+
+fn tuf_fan_mode(text: &str) -> Result<i32, Box<dyn Error>> {
+    match text {
+        "normal" => Ok(TUF_FAN_NORMAL),
+        "turbo" => Ok(TUF_FAN_TURBO),
+        "silent" => Ok(TUF_FAN_SILENT),
+        _ => text
+            .parse::<i32>()
+            .map_err(|_| format!("fan mode {text} is not an integer").into()),
+    }
+}
+
+fn dispatch_asus_tuf_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    if dispatch_asus_tuf_linux(args)? {
+        return Ok(true);
+    }
+    dispatch_asus_tuf_wmi(args)
+}
+
+fn dispatch_asus_tuf_linux(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, color]
+            if command == "set-asus-tuf-linux-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let parsed = parse_rgb(color)?;
+            tuf_linux_present()?;
+            let _plan = tuf_linux_update(TufLinuxRequest {
+                mode: TUF_LINUX_DIRECT,
+                speed: 0,
+                brightness,
+                color: parsed,
+            })?;
+            refuse_tuf_linux()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, color]
+            if command == "set-asus-tuf-linux-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let spec = tuf_linux_mode(mode)
+                .ok_or_else(|| format!("unknown ASUS TUF Laptop Linux mode {mode}"))?;
+            if spec.value == TUF_LINUX_DIRECT {
+                return Err("ASUS TUF Laptop Direct uses set-asus-tuf-linux-direct".into());
+            }
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let parsed = parse_rgb(color)?;
+            tuf_linux_present()?;
+            let _plan = tuf_linux_update(TufLinuxRequest {
+                mode: spec.value,
+                speed,
+                brightness,
+                color: parsed,
+            })?;
+            refuse_tuf_linux()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_asus_tuf_wmi(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, speed, color]
+            if command == "set-asus-tuf-wmi" && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec = tuf_wmi_mode(mode)
+                .ok_or_else(|| format!("unknown ASUS TUF Laptop WMI mode {mode}"))?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let parsed = parse_rgb(color)?;
+            let _plan = tuf_wmi_leds(spec.value, tuf_has_speed(spec.flags), speed, parsed);
+            refuse_tuf_wmi()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, color]
+            if command == "set-asus-tuf-wmi-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let spec = tuf_wmi_mode(mode)
+                .ok_or_else(|| format!("unknown ASUS TUF Laptop WMI mode {mode}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let parsed = parse_rgb(color)?;
+            let _plan = tuf_wmi_mode_update(
+                spec.value,
+                tuf_has_speed(spec.flags),
+                speed,
+                brightness,
+                parsed,
+            );
+            refuse_tuf_wmi()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, color]
+            if command == "save-asus-tuf-wmi" && confirmation == "--confirm-persistent-write" =>
+        {
+            let spec = tuf_wmi_mode(mode)
+                .ok_or_else(|| format!("unknown ASUS TUF Laptop WMI mode {mode}"))?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let parsed = parse_rgb(color)?;
+            let _plan = tuf_wmi_save(spec.value, tuf_has_speed(spec.flags), speed, parsed);
+            refuse_tuf_wmi()?;
+            Ok(true)
+        }
+        [command, confirmation, boot, awake, sleep, shutdown]
+            if command == "set-asus-tuf-wmi-power"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let flags = tuf_power_flags(boot, awake, sleep, shutdown, false)?;
+            let _plan = tuf_power(flags);
+            refuse_tuf_wmi()?;
+            Ok(true)
+        }
+        [command, confirmation, boot, awake, sleep, shutdown]
+            if command == "save-asus-tuf-wmi-power"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let flags = tuf_power_flags(boot, awake, sleep, shutdown, true)?;
+            let _plan = tuf_power(flags);
+            refuse_tuf_wmi()?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-asus-tuf-wmi-fan"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = tuf_fan_mode(mode)?;
+            let _plan = tuf_fan(mode);
+            refuse_tuf_wmi()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_philips_hue_usage() {
+    println!(
+        "  openrustygb probe-philips-hue\n  \
+         openrustygb set-philips-hue --confirm-reversible-write <username> <light-id> <gamut-a|gamut-b|gamut-c|max> RRGGBB\n  \
+         openrustygb set-philips-hue-entertainment --confirm-reversible-write <light-id,light-id> <RRGGBB...>"
+    );
+}
+
+fn probe_philips_hue() {
+    println!(
+        "Probe did not call findBridges, did not read a bridge, and did not open HTTP or UDP port 2100. Detection uses saved bridge 0 only."
+    );
+}
+
+fn refuse_philips_hue() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Philips Hue lighting uses HTTP and Hue Entertainment uses UDP port 2100; this command does not open the network"
+            .into(),
+    )
+}
+
+fn hue_gamut(name: &str) -> Result<HueGamut, Box<dyn Error>> {
+    match name {
+        "gamut-a" => Ok(HUE_GAMUT_A),
+        "gamut-b" => Ok(HUE_GAMUT_B),
+        "gamut-c" => Ok(HUE_GAMUT_C),
+        "max" => Ok(HUE_GAMUT_MAX),
+        _ => Err(format!("unknown Philips Hue gamut {name}").into()),
+    }
+}
+
+fn hue_light_ids(text: &str) -> Result<Vec<i32>, Box<dyn Error>> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',')
+        .map(|part| {
+            part.parse::<i32>()
+                .map_err(|_| format!("light id {part} is not an integer").into())
+        })
+        .collect()
+}
+
+fn dispatch_philips_hue_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, username, light_id, gamut, color]
+            if command == "set-philips-hue" && confirmation == "--confirm-reversible-write" =>
+        {
+            let light_id = light_id
+                .parse::<i32>()
+                .map_err(|_| format!("light id {light_id} is not an integer"))?;
+            let gamut = hue_gamut(gamut)?;
+            let parsed = parse_rgb(color)?;
+            let state = HueLightState {
+                on: None,
+                colormode: None,
+                xy: None,
+                bri: None,
+            };
+            let _plan = hue_light_send(HueLightInput {
+                dark: false,
+                color: parsed,
+                has_strategy: true,
+                username,
+                light_id,
+                gamut,
+                state: &state,
+            });
+            refuse_philips_hue()?;
+            Ok(true)
+        }
+        [command, confirmation, ids, colors @ ..]
+            if command == "set-philips-hue-entertainment"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let light_ids = hue_light_ids(ids)?;
+            let parsed = parse_rgb_colors(colors)?;
+            let _plan = hue_entertainment(&light_ids, &parsed)?;
+            refuse_philips_hue()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_evga_ampere_usage() {
+    println!(
+        "  openrustygb probe-evga-ampere\n  \
+         openrustygb set-evga-ampere --confirm-reversible-write <zones|all> <mode> <brightness> <speed> <direction> [RRGGBB...]\n  \
+         openrustygb set-evga-ampere-size --confirm-reversible-write <led-count>\n  \
+         openrustygb save-evga-ampere --confirm-persistent-write"
+    );
+}
+
+fn probe_evga_ampere() {
+    let found = enumerate_evga_ampere();
+    if found.is_empty() {
+        println!("No EVGA Ampere GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            row.name,
+            openrustygb_driver_evga_ampere_gpu::NVIDIA_VENDOR,
+            row.device,
+            openrustygb_driver_evga_ampere_gpu::EVGA_SUBVENDOR,
+            row.subdevice,
+            EVGA_AMPERE_ADDRESS
+        );
+    }
+    println!("Probe read PCI sysfs only. It did not read firmware and did not check I2C port 1.");
+}
+
+fn enumerate_evga_ampere() -> Vec<&'static openrustygb_driver_evga_ampere_gpu::PciCard> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_evga_ampere(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    found
+}
+
+fn one_evga_ampere() -> Result<(), Box<dyn Error>> {
+    match enumerate_evga_ampere().len() {
+        1 => Ok(()),
+        0 => Err("EVGA Ampere GPU PCI candidate not found".into()),
+        _ => Err("more than one EVGA Ampere GPU found; refusing to choose".into()),
+    }
+}
+
+fn refuse_evga_ampere() -> Result<(), Box<dyn Error>> {
+    Err(
+        "EVGA Ampere lighting uses SMBus block writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn evga_ampere_zones(text: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let parts: Vec<&str> = if text == "all" {
+        vec!["0", "1", "2", "3"]
+    } else {
+        text.split(',').filter(|part| !part.is_empty()).collect()
+    };
+    let mut zones = Vec::new();
+    for part in parts {
+        let zone = part
+            .parse::<u8>()
+            .map_err(|_| format!("EVGA Ampere zone {part} is not an integer"))?;
+        if zone >= 4 {
+            return Err(format!("EVGA Ampere zone {zone} is not 0 through 3").into());
+        }
+        zones.push(zone);
+    }
+    Ok(zones)
+}
+
+fn evga_ampere_config(
+    brightness: u8,
+    speed: u16,
+    direction: u8,
+    colors: &[openrustygb_domain::Rgb8],
+) -> Result<EvgaAmpereConfig, Box<dyn Error>> {
+    if colors.len() > 7 {
+        return Err("EVGA Ampere color count is above 7".into());
+    }
+    let mut stored = [openrustygb_domain::Rgb8::new(0, 0, 0); 7];
+    for (index, color) in colors.iter().enumerate() {
+        stored[index] = *color;
+    }
+    Ok(EvgaAmpereConfig {
+        brightness,
+        colors: stored,
+        color_count: u8::try_from(colors.len()).unwrap_or(0),
+        speed,
+        direction,
+    })
+}
+
+fn dispatch_evga_ampere_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            zones,
+            mode_name,
+            brightness,
+            speed,
+            direction,
+            colors @ ..,
+        ] if command == "set-evga-ampere" && confirmation == "--confirm-reversible-write" => {
+            let zones = evga_ampere_zones(zones)?;
+            let spec = evga_ampere_mode(mode_name)
+                .ok_or_else(|| format!("unknown EVGA Ampere mode {mode_name}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u16_decimal(speed, "speed")?;
+            let direction = parse_u8_decimal(direction, "direction")?;
+            let parsed = parse_rgb_colors(colors)?;
+            let config = evga_ampere_config(brightness, speed, direction, &parsed)?;
+            one_evga_ampere()?;
+            let _plan = evga_ampere_update(&zones, spec.value, &config)?;
+            refuse_evga_ampere()?;
+            Ok(true)
+        }
+        [command, confirmation, size]
+            if command == "set-evga-ampere-size"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let size = parse_u8_decimal(size, "led count")?;
+            one_evga_ampere()?;
+            let _plan = evga_ampere_resize(size);
+            refuse_evga_ampere()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-evga-ampere" && confirmation == "--confirm-persistent-write" =>
+        {
+            one_evga_ampere()?;
+            let _plan = evga_ampere_save();
+            refuse_evga_ampere()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_powercolor_usage() {
+    println!(
+        "  openrustygb probe-powercolor-gpu\n  \
+         openrustygb set-powercolor-v1-mode --confirm-persistent-write <mode> <brightness> <speed> [RRGGBB]\n  \
+         openrustygb set-powercolor-v1-color --confirm-persistent-write RRGGBB\n  \
+         openrustygb set-powercolor-v2-mode --confirm-persistent-write <mode> <brightness> <speed>\n  \
+         openrustygb set-powercolor-v2-colors --confirm-persistent-write <RRGGBB...>"
+    );
+}
+
+fn probe_powercolor() {
+    let found = enumerate_powercolor();
+    if found.is_empty() {
+        println!("No PowerColor Red Devil GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X} protocol {}",
+            row.name,
+            openrustygb_driver_powercolor_gpu::AMD_VENDOR,
+            row.device,
+            openrustygb_driver_powercolor_gpu::POWERCOLOR_SUBVENDOR,
+            row.subdevice,
+            POWERCOLOR_ADDRESS,
+            match row.protocol {
+                PowerColorProtocol::V1 => "V1",
+                PowerColorProtocol::V2 => "V2",
+            }
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only. It did not read the magic register and did not check the AMD bus name."
+    );
+}
+
+fn enumerate_powercolor() -> Vec<&'static openrustygb_driver_powercolor_gpu::PciCard> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(row) = match_powercolor(vendor, device, subvendor, subdevice) {
+            found.push(row);
+        }
+    }
+    found
+}
+
+fn one_powercolor(
+    kind: PowerColorProtocol,
+) -> Result<&'static openrustygb_driver_powercolor_gpu::PciCard, Box<dyn Error>> {
+    let found: Vec<_> = enumerate_powercolor()
+        .into_iter()
+        .filter(|row| row.protocol == kind)
+        .collect();
+    match found.as_slice() {
+        [row] => Ok(*row),
+        [] => Err("PowerColor Red Devil GPU PCI candidate not found".into()),
+        _ => Err("more than one PowerColor Red Devil GPU found; refusing to choose".into()),
+    }
+}
+
+fn refuse_powercolor() -> Result<(), Box<dyn Error>> {
+    Err("PowerColor Red Devil lighting uses SMBus block writes; this command does not open an SMBus port".into())
+}
+
+fn dispatch_powercolor_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            mode_name,
+            brightness,
+            speed,
+            color @ ..,
+        ] if command == "set-powercolor-v1-mode"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            let row = one_powercolor(PowerColorProtocol::V1)?;
+            let has_sync = powercolor_v1_sync(row.device);
+            let spec = powercolor_v1_mode(mode_name, has_sync)
+                .ok_or_else(|| format!("unknown PowerColor V1 mode {mode_name}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let parsed = parse_rgb_colors(color)?;
+            let mode_color = parsed.first().copied();
+            let _plan =
+                powercolor_v1_mode_writes(spec.value, brightness, speed, mode_color, has_sync)?;
+            refuse_powercolor()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-powercolor-v1-color"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let _row = one_powercolor(PowerColorProtocol::V1)?;
+            let parsed = parse_rgb(color)?;
+            let _plan = powercolor_v1_color(parsed);
+            refuse_powercolor()?;
+            Ok(true)
+        }
+        [command, confirmation, mode_name, brightness, speed]
+            if command == "set-powercolor-v2-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let _row = one_powercolor(PowerColorProtocol::V2)?;
+            let spec = powercolor_v2_mode(mode_name)
+                .ok_or_else(|| format!("unknown PowerColor V2 mode {mode_name}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let _plan = powercolor_v2_mode_writes(spec.value, brightness, speed);
+            refuse_powercolor()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-powercolor-v2-colors"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let _row = one_powercolor(PowerColorProtocol::V2)?;
+            let parsed = parse_rgb_colors(colors)?;
+            let _plan = powercolor_v2_colors(&parsed, &[])?;
+            refuse_powercolor()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_corsair_dram_usage() {
+    println!(
+        "  openrustygb probe-corsair-dram\n  \
+         openrustygb set-corsair-dram-direct --confirm-reversible-write <pid> <protocol> <RRGGBB...>\n  \
+         openrustygb set-corsair-dram-colors --confirm-persistent-write <pid> <RRGGBB...>\n  \
+         openrustygb set-corsair-dram-effect --confirm-persistent-write <mode> <speed> <direction> <random|custom> <brightness> [RRGGBB...]"
+    );
+}
+
+fn probe_corsair_dram() {
+    let found = enumerate_corsair_dram();
+    if found.is_empty() {
+        println!("No Corsair DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!("Found Corsair DRAM SMBus PCI {vendor:04X}:{device:04X}");
+    }
+    println!(
+        "Probe read PCI sysfs only. It did not read registers 43 or 44, did not read device information, and did not sleep."
+    );
+}
+
+fn enumerate_corsair_dram() -> Vec<(u16, u16)> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if corsair_dram_pci(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    found
+}
+
+fn one_corsair_dram() -> Result<(), Box<dyn Error>> {
+    match enumerate_corsair_dram().len() {
+        0 => Err("Corsair DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Corsair DRAM SMBus candidate found; refusing to choose".into()),
+    }
+}
+
+fn refuse_corsair_dram() -> Result<(), Box<dyn Error>> {
+    Err("Corsair DRAM lighting uses SMBus writes; this command does not open an SMBus port".into())
+}
+
+fn parse_corsair_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    let (digits, radix) =
+        if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+            (hex, 16)
+        } else {
+            (text, 10)
+        };
+    u16::from_str_radix(digits, radix)
+        .map_err(|_| -> Box<dyn Error> { format!("invalid Corsair DRAM pid {text}").into() })
+}
+
+fn dispatch_corsair_dram_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, pid, protocol, colors @ ..]
+            if command == "set-corsair-dram-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let pid = parse_corsair_pid(pid)?;
+            let protocol = parse_u8_decimal(protocol, "protocol")?;
+            let parsed = parse_rgb_colors(colors)?;
+            one_corsair_dram()?;
+            let _plan = corsair_direct_colors(pid, protocol, &parsed, 0)?;
+            refuse_corsair_dram()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, colors @ ..]
+            if command == "set-corsair-dram-colors"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let pid = parse_corsair_pid(pid)?;
+            let parsed = parse_rgb_colors(colors)?;
+            one_corsair_dram()?;
+            let _plan = corsair_effect_colors(pid, &parsed, &[-1], -1, &[])?;
+            refuse_corsair_dram()?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            speed,
+            direction,
+            random,
+            brightness,
+            colors @ ..,
+        ] if command == "set-corsair-dram-effect"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            let spec =
+                corsair_mode(mode).ok_or_else(|| format!("unknown Corsair DRAM mode {mode}"))?;
+            if spec.value == CORSAIR_MODE_DIRECT {
+                return Err("Corsair DRAM Direct is not an automatic-save effect".into());
+            }
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let direction = corsair_direction(direction)
+                .ok_or_else(|| format!("unknown Corsair DRAM direction {direction}"))?;
+            let color_mode = match random.as_str() {
+                "random" => CORSAIR_COLOR_RANDOM,
+                "custom" => spec.color_mode,
+                other => {
+                    return Err(format!("unknown Corsair DRAM color mode {other}").into());
+                }
+            };
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let parsed = parse_rgb_colors(colors)?;
+            one_corsair_dram()?;
+            let _plan = corsair_update_mode(
+                &CorsairModeUpdate {
+                    name: spec.name,
+                    value: spec.value,
+                    speed,
+                    openrgb_direction: direction,
+                    color_mode,
+                    brightness,
+                    colors: parsed,
+                },
+                -1,
+                &[],
+            )?;
+            refuse_corsair_dram()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_kingston_fury_usage() {
+    println!(
+        "  openrustygb probe-kingston-fury\n  \
+         openrustygb set-kingston-fury --confirm-reversible-write <ddr4|ddr5> <slots> <mode> <brightness> <speed> <up|down> <specific|per-led|none> [RRGGBB...]"
+    );
+}
+
+fn probe_kingston_fury() {
+    let found = enumerate_kingston_fury();
+    if found.is_empty() {
+        println!("No Kingston Fury DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!("Found Kingston Fury DRAM SMBus PCI {vendor:04X}:{device:04X}");
+    }
+    println!("Probe read PCI sysfs only. It did not read SPD and did not test the Fury signature.");
+}
+
+fn enumerate_kingston_fury() -> Vec<(u16, u16)> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if kingston_fury_pci(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    found
+}
+
+fn one_kingston_fury() -> Result<(), Box<dyn Error>> {
+    match enumerate_kingston_fury().len() {
+        0 => Err("Kingston Fury DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => {
+            Err("more than one Kingston Fury DRAM SMBus candidate found; refusing to choose".into())
+        }
+    }
+}
+
+fn refuse_kingston_fury() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Kingston Fury DRAM lighting uses SMBus writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn parse_kingston_slots(text: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    if text.is_empty() {
+        return Err("Kingston Fury DRAM needs at least one slot".into());
+    }
+    text.split(',')
+        .map(|slot| parse_u8_decimal(slot, "slot"))
+        .collect()
+}
+
+fn kingston_color_mode(token: &str) -> Result<u32, Box<dyn Error>> {
+    match token {
+        "specific" => Ok(KINGSTON_COLOR_SPECIFIC),
+        "per-led" => Ok(KINGSTON_COLOR_PER_LED),
+        "none" => Ok(KINGSTON_COLOR_NONE),
+        _ => Err(format!("unknown Kingston Fury color mode {token}").into()),
+    }
+}
+
+fn kingston_direction(token: &str) -> Result<u32, Box<dyn Error>> {
+    match token {
+        "up" => Ok(KINGSTON_DIRECTION_UP),
+        "down" => Ok(KINGSTON_DIRECTION_DOWN),
+        _ => Err(format!("unknown Kingston Fury direction {token}").into()),
+    }
+}
+
+fn dispatch_kingston_fury_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            kind,
+            slots,
+            mode,
+            brightness,
+            speed,
+            direction,
+            color_mode,
+            colors @ ..,
+        ] if command == "set-kingston-fury" && confirmation == "--confirm-reversible-write" => {
+            let base = match kind.as_str() {
+                "ddr4" => KINGSTON_DDR4,
+                "ddr5" => KINGSTON_DDR5,
+                _ => return Err(format!("unknown Kingston Fury generation {kind}").into()),
+            };
+            let slots = parse_kingston_slots(slots)?;
+            let spec = kingston_fury_mode(mode)
+                .ok_or_else(|| format!("unknown Kingston Fury mode {mode}"))?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u16_decimal(speed, "speed")?;
+            let direction = kingston_direction(direction)?;
+            let color_mode = kingston_color_mode(color_mode)?;
+            let parsed = parse_rgb_colors(colors)?;
+            one_kingston_fury()?;
+            let plan = kingston_fury_update(
+                &KingstonFuryDevice::new(base, slots),
+                &KingstonFuryUpdate {
+                    mode_value: spec.value,
+                    flags: spec.flags,
+                    color_mode,
+                    speed,
+                    openrgb_direction: direction,
+                    brightness,
+                    colors: parsed,
+                },
+                None,
+            );
+            if !plan.complete {
+                return Err("Kingston Fury DRAM update was not built".into());
+            }
+            refuse_kingston_fury()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_msi_gpu_usage() {
+    println!(
+        "  openrustygb probe-msi-gpu\n  \
+         openrustygb set-msi-gpu --confirm-reversible-write <mode> <brightness> <speed>\n  \
+         openrustygb set-msi-gpu-colors --confirm-reversible-write <mode> <elapsed-ms> <RRGGBB...>\n  \
+         openrustygb save-msi-gpu --confirm-persistent-write\n  \
+         openrustygb set-msi-gpu-v2 --confirm-reversible-write <mode> <brightness> <speed> <left|right> [RRGGBB...]\n  \
+         openrustygb save-msi-gpu-v2 --confirm-persistent-write"
+    );
+}
+
+fn probe_msi_gpu() {
+    let found = enumerate_msi_gpu();
+    if found.is_empty() {
+        println!("No MSI GPU PCI candidate found.");
+    }
+    for card in found {
+        let protocol = match card.protocol {
+            MsiProtocol::V1 => "V1",
+            MsiProtocol::V2 => "V2",
+        };
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address 68 protocol {protocol}",
+            card.name,
+            card.vendor,
+            card.device,
+            openrustygb_driver_msi_gpu::MSI_SUBVENDOR,
+            card.subdevice
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only. It did not check I2C port 1 or the AMD bus name and did not read registers."
+    );
+}
+
+fn enumerate_msi_gpu() -> Vec<&'static openrustygb_driver_msi_gpu::PciCard> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if let Some(card) = match_msi_gpu(vendor, device, subvendor, subdevice) {
+            found.push(card);
+        }
+    }
+    found
+}
+
+fn one_msi_gpu(protocol: MsiProtocol) -> Result<(), Box<dyn Error>> {
+    let found: Vec<_> = enumerate_msi_gpu()
+        .into_iter()
+        .filter(|card| card.protocol == protocol)
+        .collect();
+    match found.len() {
+        0 => Err("MSI GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one MSI GPU found; refusing to choose".into()),
+    }
+}
+
+fn refuse_msi_gpu() -> Result<(), Box<dyn Error>> {
+    Err("MSI GPU lighting uses SMBus writes; this command does not open an SMBus port".into())
+}
+
+fn msi_direction(token: &str) -> Result<u32, Box<dyn Error>> {
+    match token {
+        "left" => Ok(MSI_DIRECTION_LEFT),
+        "right" => Ok(MSI_DIRECTION_RIGHT),
+        _ => Err(format!("unknown MSI GPU direction {token}").into()),
+    }
+}
+
+fn parse_elapsed_ms(text: &str) -> Result<u64, Box<dyn Error>> {
+    text.parse::<u64>()
+        .map_err(|_| -> Box<dyn Error> { format!("invalid elapsed {text}").into() })
+}
+
+fn dispatch_msi_gpu_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, brightness, speed]
+            if command == "set-msi-gpu" && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec = msi_mode(MsiProtocol::V1, mode)
+                .ok_or_else(|| format!("unknown MSI GPU mode {mode}"))?;
+            let brightness = u32::from(parse_u8_decimal(brightness, "brightness")?);
+            let speed = parse_u8_decimal(speed, "speed")?;
+            one_msi_gpu(MsiProtocol::V1)?;
+            let _plan = msi_v1_mode(spec, brightness, speed)?;
+            refuse_msi_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, elapsed, colors @ ..]
+            if command == "set-msi-gpu-colors" && confirmation == "--confirm-reversible-write" =>
+        {
+            let spec = msi_mode(MsiProtocol::V1, mode)
+                .ok_or_else(|| format!("unknown MSI GPU mode {mode}"))?;
+            let elapsed = parse_elapsed_ms(elapsed)?;
+            let parsed = parse_rgb_colors(colors)?;
+            one_msi_gpu(MsiProtocol::V1)?;
+            let _plan = msi_v1_leds(spec.value, &parsed, elapsed)?;
+            refuse_msi_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-msi-gpu" && confirmation == "--confirm-persistent-write" =>
+        {
+            one_msi_gpu(MsiProtocol::V1)?;
+            let _plan = msi_v1_save();
+            refuse_msi_gpu()?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            colors @ ..,
+        ] if command == "set-msi-gpu-v2" && confirmation == "--confirm-reversible-write" => {
+            let spec = msi_mode(MsiProtocol::V2, mode)
+                .ok_or_else(|| format!("unknown MSI GPU V2 mode {mode}"))?;
+            let brightness = u32::from(parse_u8_decimal(brightness, "brightness")?);
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let direction = msi_direction(direction)?;
+            let parsed = parse_rgb_colors(colors)?;
+            let (mode_colors, led_colors) = if spec.color_mode == MSI_COLOR_SPECIFIC {
+                (parsed, Vec::new())
+            } else if spec.color_mode == MSI_COLOR_PER_LED {
+                (Vec::new(), parsed)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            one_msi_gpu(MsiProtocol::V2)?;
+            let _plan = msi_v2_update(
+                spec,
+                direction,
+                &mode_colors,
+                &led_colors,
+                brightness,
+                speed,
+            )?;
+            refuse_msi_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-msi-gpu-v2" && confirmation == "--confirm-persistent-write" =>
+        {
+            one_msi_gpu(MsiProtocol::V2)?;
+            let _plan = msi_v2_save();
+            refuse_msi_gpu()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_asrock_smbus_usage() {
+    println!(
+        "  openrustygb probe-asrock-smbus\n  \
+         openrustygb set-asrock-asr --confirm-persistent-write <mode> <speed> <led> [RRGGBB]\n  \
+         openrustygb set-asrock-v1 --confirm-persistent-write <zone> <mode> <speed> [RRGGBB]\n  \
+         openrustygb set-asrock-v1-argb --confirm-persistent-write <direction> <size> <z0> <z1> <z2> <z3> <z4> <z5>\n  \
+         openrustygb set-asrock-v2 --confirm-persistent-write <mode> <speed> <led> [RRGGBB]\n  \
+         openrustygb set-asrock-gpu --confirm-reversible-write <channel> <RRGGBB> [...]"
+    );
+}
+
+struct AsrockPci {
+    vendor: u16,
+    device: u16,
+    subdevice: u16,
+}
+
+fn probe_asrock_smbus() {
+    let (boards, gpus) = enumerate_asrock();
+    if boards.is_empty() && gpus.is_empty() {
+        println!("No ASRock SMBus PCI candidate found.");
+    }
+    for board in &boards {
+        println!(
+            "Found ASRock motherboard SMBus PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            board.vendor,
+            board.device,
+            ASROCK_SUBVENDOR,
+            board.subdevice,
+            ASROCK_MOTHERBOARD_ADDRESS
+        );
+    }
+    for gpu in &gpus {
+        println!(
+            "Found ASRock GPU PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            gpu.vendor, gpu.device, ASROCK_SUBVENDOR, gpu.subdevice, ASROCK_GPU_ADDRESS
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only. It did not quick-write, read firmware, or read GPU channels."
+    );
+}
+
+fn enumerate_asrock() -> (Vec<AsrockPci>, Vec<AsrockPci>) {
+    let root = Path::new("/sys/bus/pci/devices");
+    let mut boards = Vec::new();
+    let mut gpus = Vec::new();
+    if !root.exists() {
+        return (boards, gpus);
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (boards, gpus);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if mobo_smbus(vendor, device) && subvendor == ASROCK_SUBVENDOR {
+            boards.push(AsrockPci {
+                vendor,
+                device,
+                subdevice,
+            });
+        }
+        if match_asrock_gpu(vendor, device, subvendor, subdevice) {
+            gpus.push(AsrockPci {
+                vendor,
+                device,
+                subdevice,
+            });
+        }
+    }
+    (boards, gpus)
+}
+
+fn one_asrock_board() -> Result<(), Box<dyn Error>> {
+    match enumerate_asrock().0.len() {
+        0 => Err("ASRock motherboard SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err(
+            "more than one ASRock motherboard SMBus controller found; refusing to choose".into(),
+        ),
+    }
+}
+
+fn one_asrock_gpu() -> Result<(), Box<dyn Error>> {
+    match enumerate_asrock().1.len() {
+        0 => Err("ASRock GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one ASRock GPU found; refusing to choose".into()),
+    }
+}
+
+fn refuse_asrock() -> Result<(), Box<dyn Error>> {
+    Err(
+        "ASRock SMBus lighting uses SMBus or raw I2C writes; this command does not open a bus"
+            .into(),
+    )
+}
+
+fn asrock_mode(kind: AsrockBoard, token: &str) -> Result<u8, Box<dyn Error>> {
+    mode_value(kind, token).ok_or_else(|| format!("unknown ASRock SMBus mode {token}").into())
+}
+
+fn optional_asrock_color(colors: &[String]) -> Result<Option<Rgb8>, Box<dyn Error>> {
+    match colors {
+        [] => Ok(None),
+        [color] => Ok(Some(parse_rgb(color)?)),
+        _ => Err("ASRock SMBus update takes one color".into()),
+    }
+}
+
+fn asrock_zone_counts(counts: &[String]) -> Result<[u8; 6], Box<dyn Error>> {
+    if counts.len() != 6 {
+        return Err("ASRock V1 ARGB config needs six zone counts".into());
+    }
+    let mut stored = [0_u8; 6];
+    for (index, count) in counts.iter().enumerate() {
+        stored[index] = parse_u8_decimal(count, "zone count")?;
+    }
+    Ok(stored)
+}
+
+fn asrock_gpu_plan(pairs: &[String]) -> Result<Vec<[u8; 12]>, Box<dyn Error>> {
+    if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
+        return Err("ASRock GPU update needs channel and color pairs".into());
+    }
+    let mut channels = Vec::new();
+    let mut colors = Vec::new();
+    for pair in pairs.chunks(2) {
+        let channel = parse_u8_decimal(&pair[0], "channel")?;
+        colors.push(parse_rgb(&pair[1])?);
+        channels.push(AsrockGpuChannel {
+            index: channel,
+            leds: 0,
+            name: gpu_channel_name(channel),
+        });
+    }
+    gpu_colors(&channels, &colors).map_err(Into::into)
+}
+
+fn apply_asrock_asr(
+    mode: &str,
+    speed: &str,
+    led: &str,
+    colors: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let mode = asrock_mode(AsrockBoard::Asr, mode)?;
+    let speed = parse_u8_decimal(speed, "speed")?;
+    let led = parse_u8_decimal(led, "led")?;
+    let color = optional_asrock_color(colors)?;
+    one_asrock_board()?;
+    let _plan = asr_update(mode, speed, led, 0, color)?;
+    refuse_asrock()
+}
+
+fn apply_asrock_v1(
+    zone: &str,
+    mode: &str,
+    speed: &str,
+    colors: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let zone = parse_u8_decimal(zone, "zone")?;
+    let mode = asrock_mode(AsrockBoard::V1, mode)?;
+    let speed = parse_u8_decimal(speed, "speed")?;
+    let color = optional_asrock_color(colors)?;
+    one_asrock_board()?;
+    let _plan = v1_update(zone, mode, speed, color)?;
+    refuse_asrock()
+}
+
+fn apply_asrock_v1_argb(
+    direction: &str,
+    size: &str,
+    counts: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let direction = direction
+        .parse::<u32>()
+        .map_err(|_| -> Box<dyn Error> { format!("invalid direction {direction}").into() })?;
+    let size = parse_u8_decimal(size, "size")?;
+    let stored = asrock_zone_counts(counts)?;
+    one_asrock_board()?;
+    let _plan = v1_argb_config(direction, size, stored);
+    refuse_asrock()
+}
+
+fn apply_asrock_v2(
+    mode: &str,
+    speed: &str,
+    led: &str,
+    colors: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let mode = asrock_mode(AsrockBoard::V2, mode)?;
+    let speed = parse_u8_decimal(speed, "speed")?;
+    let led = parse_u8_decimal(led, "led")?;
+    let color = optional_asrock_color(colors)?;
+    one_asrock_board()?;
+    let _plan = v2_update(mode, speed, led, color)?;
+    refuse_asrock()
+}
+
+fn apply_asrock_gpu(pairs: &[String]) -> Result<(), Box<dyn Error>> {
+    one_asrock_gpu()?;
+    let _plan = asrock_gpu_plan(pairs)?;
+    refuse_asrock()
+}
+
+fn dispatch_asrock_smbus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, speed, led, colors @ ..]
+            if command == "set-asrock-asr" && confirmation == "--confirm-persistent-write" =>
+        {
+            apply_asrock_asr(mode, speed, led, colors)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, mode, speed, colors @ ..]
+            if command == "set-asrock-v1" && confirmation == "--confirm-persistent-write" =>
+        {
+            apply_asrock_v1(zone, mode, speed, colors)?;
+            Ok(true)
+        }
+        [command, confirmation, direction, size, counts @ ..]
+            if command == "set-asrock-v1-argb" && confirmation == "--confirm-persistent-write" =>
+        {
+            apply_asrock_v1_argb(direction, size, counts)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, led, colors @ ..]
+            if command == "set-asrock-v2" && confirmation == "--confirm-persistent-write" =>
+        {
+            apply_asrock_v2(mode, speed, led, colors)?;
+            Ok(true)
+        }
+        [command, confirmation, pairs @ ..]
+            if command == "set-asrock-gpu" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_asrock_gpu(pairs)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_ene_smbus_usage() {
+    println!(
+        "  openrustygb probe-ene-smbus\n  \
+         openrustygb set-ene-direct --confirm-reversible-write <dram|motherboard|gpu> <version> <RRGGBB...>\n  \
+         openrustygb set-ene-effect --confirm-reversible-write <dram|motherboard|gpu> <version> <RRGGBB...>\n  \
+         openrustygb set-ene-mode --confirm-reversible-write <dram|motherboard|gpu> <mode> <speed> <left|right> <none|per-led|random>\n  \
+         openrustygb save-ene --confirm-persistent-write <dram|motherboard|gpu> <mode> <speed> <left|right> <none|per-led|random>\n  \
+         openrustygb save-ene-direct --confirm-persistent-write <dram|motherboard|gpu>\n  \
+         openrustygb set-ene-arion-direct --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-ene-spectrix-effect --confirm-reversible-write <version> <RRGGBB...>"
+    );
+}
+
+struct EnePci {
+    vendor: u16,
+    device: u16,
+    subvendor: u16,
+    subdevice: u16,
+}
+
+fn probe_ene_smbus() {
+    let (dram, boards, gpus) = enumerate_ene();
+    let spectrix = spectrix_models();
+    let arion = arion_disks();
+    if dram.is_empty()
+        && boards.is_empty()
+        && gpus.is_empty()
+        && spectrix.is_empty()
+        && arion.is_empty()
+    {
+        println!("No ENE SMBus candidate found.");
+    }
+    for bus in &dram {
+        println!(
+            "Found ENE DRAM SMBus PCI {:04X}:{:04X}",
+            bus.vendor, bus.device
+        );
+    }
+    for bus in &boards {
+        println!(
+            "Found ASUS Aura SMBus motherboard PCI {:04X}:{:04X} subsystem {:04X}:{:04X}",
+            bus.vendor, bus.device, bus.subvendor, bus.subdevice
+        );
+    }
+    for card in &gpus {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} address {:02X}",
+            card.name,
+            card.vendor,
+            card.device,
+            ENE_ASUS_SUBVENDOR,
+            card.subdevice,
+            ENE_GPU_ADDRESS
+        );
+    }
+    for index in spectrix {
+        println!("Found XPG Spectrix S40G at nvme{index}");
+    }
+    for disk in arion {
+        println!("Found ASUS ROG Arion SCSI disk {disk}");
+    }
+    println!(
+        "Probe read PCI sysfs, NVMe model files, and SCSI vendor strings only. It did not remap DRAM, read ENE registers, or open a SCSI or NVMe device node."
+    );
+}
+
+fn enumerate_ene() -> (
+    Vec<EnePci>,
+    Vec<EnePci>,
+    Vec<&'static openrustygb_driver_ene_smbus::GpuCard>,
+) {
+    let root = Path::new("/sys/bus/pci/devices");
+    let mut dram = Vec::new();
+    let mut boards = Vec::new();
+    let mut gpus = Vec::new();
+    if !root.exists() {
+        return (dram, boards, gpus);
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (dram, boards, gpus);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if ene_dram_pci(vendor, device) {
+            dram.push(EnePci {
+                vendor,
+                device,
+                subvendor,
+                subdevice,
+            });
+        }
+        if ene_mobo_pci(vendor, device) && ene_motherboard_subvendor(subvendor) {
+            boards.push(EnePci {
+                vendor,
+                device,
+                subvendor,
+                subdevice,
+            });
+        }
+        if let Some(card) = match_ene_gpu(vendor, device, subvendor, subdevice) {
+            gpus.push(card);
+        }
+    }
+    (dram, boards, gpus)
+}
+
+fn spectrix_models() -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let path = format!("/sys/class/nvme/nvme{index}/model");
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            break;
+        };
+        let mut bytes = Vec::new();
+        if std::io::Read::read_to_end(&mut file, &mut bytes).is_ok()
+            && bytes.starts_with(SPECTRIX_MODEL.as_bytes())
+        {
+            found.push(index);
+        }
+        index = index.wrapping_add(1);
+        if index == 0 {
+            break;
+        }
+    }
+    found
+}
+
+fn arion_disks() -> Vec<String> {
+    let root = Path::new("/sys/class/scsi_disk");
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let device = entry.path().join("device");
+        let vendor = std::fs::read(device.join("vendor")).unwrap_or_default();
+        let model = std::fs::read(device.join("model")).unwrap_or_default();
+        if vendor.starts_with(ARION_VENDOR.as_bytes())
+            && model.starts_with(ARION_PRODUCT.as_bytes())
+        {
+            found.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    found
+}
+
+fn one_ene_kind(kind: &str) -> Result<(), Box<dyn Error>> {
+    let (dram, boards, gpus) = enumerate_ene();
+    let count = match kind {
+        "dram" => dram.len(),
+        "motherboard" => boards.len(),
+        "gpu" => gpus.len(),
+        _ => return Err(format!("unknown ENE SMBus kind {kind}").into()),
+    };
+    match count {
+        0 => Err(format!("ENE SMBus {kind} candidate not found").into()),
+        1 => Ok(()),
+        _ => Err(
+            format!("more than one ENE SMBus {kind} candidate found; refusing to choose").into(),
+        ),
+    }
+}
+
+fn one_counted(count: usize, empty: &str, many: &str) -> Result<(), Box<dyn Error>> {
+    match count {
+        0 => Err(empty.into()),
+        1 => Ok(()),
+        _ => Err(many.into()),
+    }
+}
+
+fn refuse_ene_smbus() -> Result<(), Box<dyn Error>> {
+    Err("ENE SMBus lighting uses SMBus writes; this command does not open an SMBus port".into())
+}
+
+fn ene_choice(token: &str) -> Result<EneColor, Box<dyn Error>> {
+    match token {
+        "none" => Ok(EneColor::None),
+        "per-led" => Ok(EneColor::PerLed),
+        "random" => Ok(EneColor::Random),
+        _ => Err(format!("unknown ENE SMBus color mode {token}").into()),
+    }
+}
+
+fn ene_direction(token: &str) -> Result<u32, Box<dyn Error>> {
+    match token {
+        "left" => Ok(ENE_DIRECTION_LEFT),
+        "right" => Ok(ENE_DIRECTION_RIGHT),
+        _ => Err(format!("unknown ENE SMBus direction {token}").into()),
+    }
+}
+
+fn ene_led_count(colors: &[Rgb8]) -> Result<u8, Box<dyn Error>> {
+    u8::try_from(colors.len())
+        .map_err(|_| -> Box<dyn Error> { "ENE SMBus color count does not fit".into() })
+}
+
+fn ene_mode_plan(
+    wire: &EneWire<'_>,
+    mode: &str,
+    speed: u8,
+    direction: u32,
+    choice: EneColor,
+    save: bool,
+) -> Result<Vec<openrustygb_driver_ene_smbus::BusOp>, Box<dyn Error>> {
+    if mode == "direct" {
+        return Ok(if save {
+            ene_save_direct(wire)
+        } else {
+            ene_direct_mode(wire)
+        });
+    }
+    let body = ene_mode(mode).ok_or_else(|| format!("unknown ENE SMBus mode {mode}"))?;
+    Ok(if save {
+        ene_save_script(wire, body, speed, direction, choice)
+    } else {
+        ene_mode_script(wire, body, speed, direction, choice)
+    })
+}
+
+fn apply_ene_colors(
+    kind: &str,
+    version: &str,
+    colors: &[String],
+    effect: bool,
+) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    let count = ene_led_count(&parsed)?;
+    one_ene_kind(kind)?;
+    let wire = EneWire::Smbus { results: &[] };
+    let _plan = if effect {
+        ene_effect_colors(version, count, &parsed, ENE_MAX_BLOCK, &wire)?
+    } else {
+        ene_direct_colors(version, count, &parsed, ENE_MAX_BLOCK, &wire)?
+    };
+    refuse_ene_smbus()
+}
+
+fn apply_ene_mode(
+    kind: &str,
+    mode: &str,
+    speed: &str,
+    direction: &str,
+    choice: &str,
+    save: bool,
+) -> Result<(), Box<dyn Error>> {
+    let speed = parse_u8_decimal(speed, "speed")?;
+    let direction = ene_direction(direction)?;
+    let choice = ene_choice(choice)?;
+    one_ene_kind(kind)?;
+    let wire = EneWire::Smbus { results: &[] };
+    let _plan = ene_mode_plan(&wire, mode, speed, direction, choice, save)?;
+    refuse_ene_smbus()
+}
+
+fn apply_ene_arion(colors: &[String]) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    one_counted(
+        arion_disks().len(),
+        "ASUS ROG Arion SCSI candidate not found",
+        "more than one ASUS ROG Arion found; refusing to choose",
+    )?;
+    let wire = EneWire::Arion;
+    let _plan = ene_direct_colors(
+        "ROG STRIX ARION",
+        arion_config()[0x02],
+        &parsed,
+        ENE_MAX_STORAGE,
+        &wire,
+    )?;
+    Err("ENE Arion lighting uses SCSI writes; this command does not open a SCSI device".into())
+}
+
+fn apply_ene_spectrix(version: &str, colors: &[String]) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    let count = ene_led_count(&parsed)?;
+    one_counted(
+        spectrix_models().len(),
+        "XPG Spectrix S40G candidate not found",
+        "more than one XPG Spectrix S40G found; refusing to choose",
+    )?;
+    let wire = EneWire::Spectrix {
+        address: ENE_GPU_ADDRESS,
+    };
+    let _plan = ene_effect_colors(version, count, &parsed, ENE_MAX_STORAGE, &wire)?;
+    Err(
+        "ENE Spectrix lighting uses NVMe admin commands; this command does not open an NVMe device"
+            .into(),
+    )
+}
+
+fn dispatch_ene_smbus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, kind, version, colors @ ..]
+            if command == "set-ene-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_ene_colors(kind, version, colors, false)?;
+            Ok(true)
+        }
+        [command, confirmation, kind, version, colors @ ..]
+            if command == "set-ene-effect" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_ene_colors(kind, version, colors, true)?;
+            Ok(true)
+        }
+        [command, confirmation, kind, mode, speed, direction, choice]
+            if command == "set-ene-mode" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_ene_mode(kind, mode, speed, direction, choice, false)?;
+            Ok(true)
+        }
+        [command, confirmation, kind, mode, speed, direction, choice]
+            if command == "save-ene" && confirmation == "--confirm-persistent-write" =>
+        {
+            apply_ene_mode(kind, mode, speed, direction, choice, true)?;
+            Ok(true)
+        }
+        [command, confirmation, kind]
+            if command == "save-ene-direct" && confirmation == "--confirm-persistent-write" =>
+        {
+            one_ene_kind(kind)?;
+            let wire = EneWire::Smbus { results: &[] };
+            let _plan = ene_save_direct(&wire);
+            refuse_ene_smbus()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-ene-arion-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_ene_arion(colors)?;
+            Ok(true)
+        }
+        [command, confirmation, version, colors @ ..]
+            if command == "set-ene-spectrix-effect"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_ene_spectrix(version, colors)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn dispatch_keyrox_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     match args {
         [command, confirmation, brightness, colors @ ..]
@@ -1334,6 +8820,1501 @@ fn dispatch_skyloong_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
         &parse_rgb_colors(colors)?,
     )?;
     Ok(true)
+}
+
+fn print_msi_motherboard_usage() {
+    println!(
+        "  openrustygb probe-msi-motherboard\n  \
+         openrustygb set-msi-motherboard-112 --confirm-reversible-write <RRGGBB x10>\n  \
+         openrustygb set-msi-motherboard-162 --confirm-reversible-write <pid> <RRGGBB...>\n  \
+         openrustygb set-msi-motherboard-185 --confirm-reversible-write <pid> <jrainbow1> <jrainbow2> <jrainbow3> <corsair> <RRGGBB...>\n  \
+         openrustygb set-msi-motherboard-761 --confirm-reversible-write <jaf> <jargb1> <jargb2> <jargb3> <RRGGBB...>"
+    );
+}
+
+fn probe_msi_motherboard() {
+    let endpoints = HidInventory::enumerate().unwrap_or_default();
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_msi_motherboard(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No MSI motherboard HID endpoint found.");
+    }
+    println!(
+        "Probe read HID enumeration only. It did not read report 52 and did not send the 761-byte confirmation."
+    );
+}
+
+fn one_msi_motherboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| match_msi_motherboard(endpoint).is_some())
+        .count()
+    {
+        0 => Err("MSI motherboard HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one MSI motherboard found; refusing to choose".into()),
+    }
+}
+
+fn refuse_msi_motherboard() -> Result<(), Box<dyn Error>> {
+    Err("MSI motherboard lighting uses HID feature reports; this command does not open a HID device".into())
+}
+
+fn msi_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    u16::from_str_radix(
+        text.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X"),
+        16,
+    )
+    .map_err(|_| -> Box<dyn Error> { format!("invalid MSI motherboard PID {text}").into() })
+}
+
+fn msi_len(text: &str) -> Result<usize, Box<dyn Error>> {
+    text.parse::<usize>()
+        .map_err(|_| -> Box<dyn Error> { format!("invalid MSI motherboard length {text}").into() })
+}
+
+fn apply_msi_motherboard_112(colors: &[String]) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    let _report = msi_mobo_112(&parsed)?;
+    one_msi_motherboard()?;
+    refuse_msi_motherboard()
+}
+
+fn apply_msi_motherboard_162(pid: &str, colors: &[String]) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    let _report = msi_mobo_162(msi_pid(pid)?, &parsed)?;
+    one_msi_motherboard()?;
+    refuse_msi_motherboard()
+}
+
+fn apply_msi_motherboard_185(
+    pid: &str,
+    sizes: [&str; 4],
+    colors: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    let size = MsiMoboLeds {
+        jrainbow1: msi_len(sizes[0])?,
+        jrainbow2: msi_len(sizes[1])?,
+        jrainbow3: msi_len(sizes[2])?,
+        corsair: msi_len(sizes[3])?,
+    };
+    let _report = msi_mobo_185(msi_pid(pid)?, size, &parsed)?;
+    one_msi_motherboard()?;
+    refuse_msi_motherboard()
+}
+
+fn apply_msi_motherboard_761(lengths: [&str; 4], colors: &[String]) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    let _reports = msi_mobo_761(
+        [
+            msi_len(lengths[0])?,
+            msi_len(lengths[1])?,
+            msi_len(lengths[2])?,
+            msi_len(lengths[3])?,
+        ],
+        &parsed,
+    )?;
+    one_msi_motherboard()?;
+    refuse_msi_motherboard()
+}
+
+fn dispatch_msi_motherboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-msi-motherboard-112"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_msi_motherboard_112(colors)?;
+            Ok(true)
+        }
+        [command, confirmation, pid, colors @ ..]
+            if command == "set-msi-motherboard-162"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_msi_motherboard_162(pid, colors)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            pid,
+            rainbow1,
+            rainbow2,
+            rainbow3,
+            corsair,
+            colors @ ..,
+        ] if command == "set-msi-motherboard-185"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_msi_motherboard_185(pid, [rainbow1, rainbow2, rainbow3, corsair], colors)?;
+            Ok(true)
+        }
+        [command, confirmation, jaf, argb1, argb2, argb3, colors @ ..]
+            if command == "set-msi-motherboard-761"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_msi_motherboard_761([jaf, argb1, argb2, argb3], colors)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_roccat_usage() {
+    println!(
+        "  openrustygb probe-roccat\n  \
+         openrustygb set-roccat-vulcan --confirm-reversible-write <pid> <major> <minor> <led> <RRGGBB>\n  \
+         openrustygb set-roccat-horde --confirm-reversible-write <RRGGBB x6>\n  \
+         openrustygb set-roccat-burst --confirm-reversible-write <core|pro> <RRGGBB...>\n  \
+         openrustygb set-roccat-burst-pro-air --confirm-reversible-write <RRGGBB x4>\n  \
+         openrustygb set-roccat-kone-aimo --confirm-reversible-write <RRGGBB x11>\n  \
+         openrustygb set-roccat-kone-pro --confirm-reversible-write <RRGGBB x2>\n  \
+         openrustygb set-roccat-kone-pro-air --confirm-reversible-write <RRGGBB x2>\n  \
+         openrustygb set-roccat-kone-xp --confirm-reversible-write <RRGGBB x20>\n  \
+         openrustygb set-roccat-sense --confirm-reversible-write <RRGGBB x2>\n  \
+         openrustygb set-roccat-elo --confirm-reversible-write <RRGGBB>\n  \
+         openrustygb set-roccat-kova --confirm-reversible-write <mode> <speed> <wheel> <stripe>"
+    );
+}
+
+fn probe_roccat() {
+    let endpoints = HidInventory::enumerate().unwrap_or_default();
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_roccat(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Roccat HID endpoint found.");
+    }
+    println!(
+        "Probe read HID enumeration only. It did not open a device and did not re-enumerate a Vulcan LED interface."
+    );
+}
+
+fn one_roccat(kind: RoccatKind) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| match_roccat(endpoint).is_some_and(|row| row.kind == kind))
+        .count()
+    {
+        0 => Err("Roccat HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Roccat device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn refuse_roccat() -> Result<(), Box<dyn Error>> {
+    Err("Roccat lighting uses HID reports; this command does not open a HID device".into())
+}
+
+fn roccat_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    u16::from_str_radix(
+        text.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X"),
+        16,
+    )
+    .map_err(|_| -> Box<dyn Error> { format!("invalid Roccat PID {text}").into() })
+}
+
+fn roccat_i32(text: &str, field: &str) -> Result<i32, Box<dyn Error>> {
+    text.parse::<i32>()
+        .map_err(|_| -> Box<dyn Error> { format!("invalid Roccat {field} {text}").into() })
+}
+
+fn apply_roccat_vulcan(
+    pid: &str,
+    major: &str,
+    minor: &str,
+    index: &str,
+    color: &str,
+) -> Result<(), Box<dyn Error>> {
+    let led = VulcanLed {
+        index: roccat_i32(index, "LED")?.try_into().unwrap_or(u32::MAX),
+        color: parse_rgb(color)?,
+    };
+    let _reports = vulcan_colors(
+        roccat_pid(pid)?,
+        roccat_i32(major, "major")?,
+        roccat_i32(minor, "minor")?,
+        &[led],
+    )?;
+    one_roccat(RoccatKind::Vulcan)?;
+    refuse_roccat()
+}
+
+fn apply_roccat_colors(
+    kind: RoccatKind,
+    colors: &[String],
+    build: impl FnOnce(&[Rgb8]) -> Result<(), RoccatPrepareError>,
+) -> Result<(), Box<dyn Error>> {
+    let parsed = parse_rgb_colors(colors)?;
+    build(&parsed)?;
+    one_roccat(kind)?;
+    refuse_roccat()
+}
+
+fn dispatch_roccat_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, pid, major, minor, index, color]
+            if command == "set-roccat-vulcan" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_vulcan(pid, major, minor, index, color)?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-horde" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::Horde, colors, |parsed| {
+                horde_colors(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, model, colors @ ..]
+            if command == "set-roccat-burst" && confirmation == "--confirm-reversible-write" =>
+        {
+            let count = match model.as_str() {
+                "core" => 1,
+                "pro" => 2,
+                _ => return Err(format!("unknown Roccat Burst model {model}").into()),
+            };
+            let kind = if count == 1 {
+                RoccatKind::BurstCore
+            } else {
+                RoccatKind::BurstPro
+            };
+            apply_roccat_colors(kind, colors, |parsed| {
+                mouse_direct(count, parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-burst-pro-air"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::BurstProAir, colors, |parsed| {
+                burst_pro_air_colors(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        _ => dispatch_roccat_kone_and_audio_write(args),
+    }
+}
+
+fn dispatch_roccat_kone_and_audio_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-kone-aimo"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::KoneAimo, colors, |parsed| {
+                kone_aimo_colors(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-kone-pro" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::KonePro, colors, |parsed| {
+                mouse_direct(2, parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-kone-pro-air"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::KoneProAir, colors, |parsed| {
+                kone_pro_air_direct(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-kone-xp" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::KoneXp, colors, |parsed| {
+                kone_xp_direct(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-sense" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::Sense, colors, |parsed| {
+                sense_direct(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-roccat-elo" && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_roccat_colors(RoccatKind::Elo, colors, |parsed| {
+                elo_color(parsed).map(|_| ())
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, wheel, stripe]
+            if command == "set-roccat-kova" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _report = kova_colors(
+                &[0; 28],
+                parse_rgb(wheel)?,
+                parse_rgb(stripe)?,
+                parse_u8_decimal(mode, "mode")?,
+                parse_u8_decimal(speed, "speed")?,
+                false,
+            )?;
+            one_roccat(RoccatKind::Kova)?;
+            refuse_roccat()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_steelseries_usage() {
+    println!(
+        "  openrustygb probe-steelseries\n  \
+         openrustygb set-steelseries-aerox3 --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-aerox5 --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-aerox-wireless --confirm-reversible-write <pid> <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-rival --confirm-reversible-write <100|300|600|650|700> <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-rival3 --confirm-reversible-write <zone> <brightness> <RRGGBB>\n  \
+         openrustygb set-steelseries-rival5 --confirm-persistent-write <RRGGBB...>\n  \
+         openrustygb set-steelseries-sensei --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-qck --confirm-reversible-write <RRGGBB> <RRGGBB>\n  \
+         openrustygb set-steelseries-siberia --confirm-reversible-write <RRGGBB>\n  \
+         openrustygb set-steelseries-arctis5 --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-nova3 --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-steelseries-apex --confirm-reversible-write <pid> <RRGGBB...>\n  \
+         openrustygb set-steelseries-apex-m --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-steelseries-apex8 --confirm-reversible-write <mode> <RRGGBB...>\n  \
+         openrustygb set-steelseries-apex-tzone --confirm-reversible-write <brightness> <RRGGBB...>\n  \
+         openrustygb set-steelseries-old-apex --confirm-reversible-write <RRGGBB x5>\n  \
+         openrustygb save-steelseries --confirm-persistent-write <aerox3|aerox5|sensei|tzone|rival3|rival100|rival300|rival600|rival650|rival700>\n  \
+         openrustygb save-steelseries --confirm-persistent-write wireless <pid>\n  \
+         openrustygb save-steelseries --confirm-persistent-write nova3 <zone>"
+    );
+}
+
+fn probe_steelseries() {
+    let endpoints = HidInventory::enumerate().unwrap_or_default();
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_steelseries(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No SteelSeries HID endpoint found.");
+    }
+    println!("Probe read HID enumeration only. It did not open a device.");
+}
+
+fn one_steelseries(kind: SteelKind) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| match_steelseries(endpoint).is_some_and(|row| row.kind == kind))
+        .count()
+    {
+        0 => Err("SteelSeries HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one SteelSeries device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn refuse_steelseries() -> Result<(), Box<dyn Error>> {
+    Err("SteelSeries lighting uses HID reports; this command does not open a HID device".into())
+}
+
+fn steelseries_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    u16::from_str_radix(
+        text.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X"),
+        16,
+    )
+    .map_err(|_| -> Box<dyn Error> { format!("invalid SteelSeries PID {text}").into() })
+}
+
+fn finish_steelseries(kind: SteelKind) -> Result<(), Box<dyn Error>> {
+    one_steelseries(kind)?;
+    refuse_steelseries()
+}
+
+fn steel_zone(text: &str) -> Result<u8, Box<dyn Error>> {
+    parse_u8_decimal(text, "zone")
+}
+
+fn apply_steel_rival(model: &str, zone: &str, color: &str) -> Result<(), Box<dyn Error>> {
+    let zone = steel_zone(zone)?;
+    let color = parse_rgb(color)?;
+    let kind = match model {
+        "100" => SteelKind::Rival100,
+        "300" => SteelKind::Rival300,
+        "600" => SteelKind::Rival600,
+        "650" => SteelKind::Rival650,
+        "700" => SteelKind::Rival700,
+        _ => return Err(format!("unknown SteelSeries Rival model {model}").into()),
+    };
+    match kind {
+        SteelKind::Rival100 | SteelKind::Rival300 => {
+            let _packet = rival_color(kind, zone, color)?;
+        }
+        SteelKind::Rival600 => {
+            let _packet = rival600_color(zone, color)?;
+        }
+        SteelKind::Rival650 => {
+            let _packet = rival650_color(zone, color);
+        }
+        SteelKind::Rival700 => {
+            let _packet = rival700_color(zone, color);
+        }
+        _ => return Err(format!("unknown SteelSeries Rival model {model}").into()),
+    }
+    finish_steelseries(kind)
+}
+
+fn apply_steel_save(target: &str) -> Result<(), Box<dyn Error>> {
+    let kind = match target {
+        "aerox3" => SteelKind::Aerox3,
+        "aerox5" => SteelKind::Aerox5,
+        "sensei" => SteelKind::Sensei,
+        "tzone" => SteelKind::ApexTZone,
+        "rival3" => SteelKind::Rival3,
+        "rival100" => SteelKind::Rival100,
+        "rival300" => SteelKind::Rival300,
+        "rival600" => SteelKind::Rival600,
+        "rival650" => SteelKind::Rival650,
+        "rival700" => SteelKind::Rival700,
+        _ => return Err(format!("unknown SteelSeries save target {target}").into()),
+    };
+    match kind {
+        SteelKind::Aerox3 => {
+            let _packet = aerox3_save();
+        }
+        SteelKind::Aerox5 => {
+            let _packet = aerox5_save();
+        }
+        SteelKind::Sensei => {
+            let _packet = sensei_save();
+        }
+        SteelKind::ApexTZone => {
+            let _packet = tzone_save();
+        }
+        SteelKind::Rival3
+        | SteelKind::Rival100
+        | SteelKind::Rival300
+        | SteelKind::Rival600
+        | SteelKind::Rival650
+        | SteelKind::Rival700 => {
+            let _packet = rival_save();
+        }
+        _ => return Err(format!("unknown SteelSeries save target {target}").into()),
+    }
+    finish_steelseries(kind)
+}
+
+fn dispatch_steelseries_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, color]
+            if command == "set-steelseries-aerox3"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = aerox3_color(steel_zone(zone)?, parse_rgb(color)?)?;
+            finish_steelseries(SteelKind::Aerox3)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, color]
+            if command == "set-steelseries-aerox5"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = aerox5_color(steel_zone(zone)?, parse_rgb(color)?)?;
+            finish_steelseries(SteelKind::Aerox5)?;
+            Ok(true)
+        }
+        [command, confirmation, pid, zone, color]
+            if command == "set-steelseries-aerox-wireless"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = steelseries_pid(pid)?;
+            let link = aerox_wireless_from_product(product)
+                .ok_or_else(|| format!("unknown SteelSeries Aerox wireless PID {pid}"))?;
+            let _packet = aerox_wireless_color(link, steel_zone(zone)?, parse_rgb(color)?);
+            finish_steelseries(SteelKind::AeroxWireless(link))?;
+            Ok(true)
+        }
+        [command, confirmation, model, zone, color]
+            if command == "set-steelseries-rival"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            apply_steel_rival(model, zone, color)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, brightness, color]
+            if command == "set-steelseries-rival3"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = rival3_color(
+                steel_zone(zone)?,
+                parse_rgb(color)?,
+                parse_u8_decimal(brightness, "brightness")?,
+            );
+            finish_steelseries(SteelKind::Rival3)?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-steelseries-rival5"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let _packet = rival5_direct(&parse_rgb_colors(colors)?);
+            finish_steelseries(SteelKind::Rival5)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, color]
+            if command == "set-steelseries-sensei"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = sensei_color(steel_zone(zone)?, parse_rgb(color)?);
+            finish_steelseries(SteelKind::Sensei)?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-steelseries-qck" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _reports = qck_colors(&parse_rgb_colors(colors)?)?;
+            finish_steelseries(SteelKind::Qck)?;
+            Ok(true)
+        }
+        _ => dispatch_steelseries_headset_and_keyboard_write(args),
+    }
+}
+
+fn dispatch_steelseries_headset_and_keyboard_write(
+    args: &[String],
+) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color]
+            if command == "set-steelseries-siberia"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = siberia_color(parse_rgb(color)?);
+            finish_steelseries(SteelKind::Siberia)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, color]
+            if command == "set-steelseries-arctis5"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = arctis5_color(steel_zone(zone)?, parse_rgb(color)?);
+            finish_steelseries(SteelKind::Arctis5)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, color]
+            if command == "set-steelseries-nova3"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = nova3_direct(steel_zone(zone)?, parse_rgb(color)?);
+            finish_steelseries(SteelKind::Nova3)?;
+            Ok(true)
+        }
+        [command, confirmation, pid, colors @ ..]
+            if command == "set-steelseries-apex"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = steelseries_pid(pid)?;
+            let _packet = apex_direct(
+                product,
+                steel_apex_quirk(product),
+                &parse_rgb_colors(colors)?,
+            );
+            finish_steelseries(SteelKind::Apex)?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-steelseries-apex-m"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = apex_m_direct(&parse_rgb_colors(colors)?)?;
+            finish_steelseries(SteelKind::ApexM)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, colors @ ..]
+            if command == "set-steelseries-apex8"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = apex8_color(&parse_rgb_colors(colors)?, parse_u8_decimal(mode, "mode")?)?;
+            finish_steelseries(SteelKind::Apex8Zone)?;
+            Ok(true)
+        }
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-steelseries-apex-tzone"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = tzone_color(
+                &parse_rgb_colors(colors)?,
+                parse_u8_decimal(brightness, "brightness")?,
+            )?;
+            finish_steelseries(SteelKind::ApexTZone)?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-steelseries-old-apex"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb_colors(colors)?;
+            let zones: Vec<SteelColor32> = parsed
+                .iter()
+                .map(|color| SteelColor32 {
+                    red: color.r,
+                    green: color.g,
+                    blue: color.b,
+                    alpha: 0x08,
+                })
+                .collect();
+            let _packet = old_apex_zones(&zones)?;
+            finish_steelseries(SteelKind::OldApex)?;
+            Ok(true)
+        }
+        _ => dispatch_steelseries_save(args),
+    }
+}
+
+fn dispatch_steelseries_save(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, target]
+            if command == "save-steelseries" && confirmation == "--confirm-persistent-write" =>
+        {
+            apply_steel_save(target)?;
+            Ok(true)
+        }
+        [command, confirmation, link, pid]
+            if command == "save-steelseries"
+                && confirmation == "--confirm-persistent-write"
+                && link == "wireless" =>
+        {
+            let product = steelseries_pid(pid)?;
+            let wireless = aerox_wireless_from_product(product)
+                .ok_or_else(|| format!("unknown SteelSeries Aerox wireless PID {pid}"))?;
+            let _packet = aerox_wireless_save(wireless);
+            finish_steelseries(SteelKind::AeroxWireless(wireless))?;
+            Ok(true)
+        }
+        [command, confirmation, target, zone]
+            if command == "save-steelseries"
+                && confirmation == "--confirm-persistent-write"
+                && target == "nova3" =>
+        {
+            let _packet = nova3_save(steel_zone(zone)?);
+            finish_steelseries(SteelKind::Nova3)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_lianli_usage() {
+    println!(
+        "  openrustygb probe-lianli\n  \
+         openrustygb set-lianli-unihub --confirm-reversible-write <channel> <RRGGBB...>\n  \
+         openrustygb set-lianli-screen --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-lianli-strimer --confirm-reversible-write <zone> <RRGGBB...>\n  \
+         openrustygb set-lianli-gaii --confirm-reversible-write <RRGGBB> <RRGGBB>\n  \
+         openrustygb set-lianli-sl --confirm-reversible-write <channel> <RRGGBB...>\n  \
+         openrustygb set-lianli-al --confirm-reversible-write <channel> <fan|edge> <RRGGBB...>"
+    );
+}
+
+fn probe_lianli() {
+    let mut count = 0_usize;
+    for endpoint in HidInventory::enumerate().unwrap_or_default() {
+        if let Some(detector) = match_lianli_hid(&endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    for device in enumerate_usb().unwrap_or_default() {
+        if let Some(detector) = match_lianli_usb(device.vendor_id, device.product_id) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} USB",
+                detector.name, device.vendor_id, device.product_id
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Lian Li HID or USB device found.");
+    }
+    println!(
+        "Probe read HID and USB enumeration only. It did not open a device and did not read firmware."
+    );
+}
+
+fn one_lianli_hid(kind: LianLiKind) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| match_lianli_hid(endpoint).is_some_and(|row| row.kind == kind))
+        .count()
+    {
+        0 => Err("Lian Li HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Lian Li HID device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn one_lianli_usb(kind: LianLiKind) -> Result<(), Box<dyn Error>> {
+    let devices = enumerate_usb()?;
+    match devices
+        .iter()
+        .filter(|device| {
+            match_lianli_usb(device.vendor_id, device.product_id)
+                .is_some_and(|row| row.kind == kind)
+        })
+        .count()
+    {
+        0 => Err("Lian Li USB device not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Lian Li USB device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn refuse_lianli() -> Result<(), Box<dyn Error>> {
+    Err("Lian Li lighting uses HID or USB; this command does not open a device".into())
+}
+
+fn lianli_channel(text: &str) -> Result<u8, Box<dyn Error>> {
+    parse_u8_decimal(text, "channel")
+}
+
+fn dispatch_lianli_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, channel, colors @ ..]
+            if command == "set-lianli-unihub" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _transfer = hub_color(
+                usize::from(lianli_channel(channel)?),
+                &parse_rgb_colors(colors)?,
+            )?;
+            one_lianli_usb(LianLiKind::UniHub)?;
+            refuse_lianli()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-lianli-screen" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packets = screen_packets(&parse_rgb_colors(colors)?)?;
+            one_lianli_usb(LianLiKind::Screen)?;
+            refuse_lianli()?;
+            Ok(true)
+        }
+        [command, confirmation, zone, colors @ ..]
+            if command == "set-lianli-strimer" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet =
+                strimer_direct(parse_u8_decimal(zone, "zone")?, &parse_rgb_colors(colors)?)?;
+            one_lianli_hid(LianLiKind::Strimer)?;
+            refuse_lianli()?;
+            Ok(true)
+        }
+        [command, confirmation, first, second]
+            if command == "set-lianli-gaii" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = gaii_static(4, parse_rgb(first)?, parse_rgb(second)?);
+            one_lianli_hid(LianLiKind::Gaii)?;
+            refuse_lianli()?;
+            Ok(true)
+        }
+        [command, confirmation, channel, colors @ ..]
+            if command == "set-lianli-sl" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = sl_color(
+                lianli_channel(channel)?,
+                &parse_rgb_colors(colors)?,
+                false,
+                1.0,
+            )?;
+            one_lianli_hid(LianLiKind::Sl)?;
+            refuse_lianli()?;
+            Ok(true)
+        }
+        [command, confirmation, channel, side, colors @ ..]
+            if command == "set-lianli-al" && confirmation == "--confirm-reversible-write" =>
+        {
+            let fan_or_edge = match side.as_str() {
+                "fan" => 0,
+                "edge" => 1,
+                _ => return Err(format!("Lian Li AL side must be fan or edge, got {side}").into()),
+            };
+            let _packet = al_color(
+                lianli_channel(channel)?,
+                fan_or_edge,
+                &parse_rgb_colors(colors)?,
+                1.0,
+            )?;
+            one_lianli_hid(LianLiKind::Al)?;
+            refuse_lianli()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_logitech_usage() {
+    println!(
+        "  openrustygb probe-logitech\n  \
+         openrustygb set-logitech-g213 --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-logitech-g810 --confirm-reversible-write <g810|g910|gpro> <zone> <key> <RRGGBB>\n  \
+         openrustygb set-logitech-g815 --confirm-reversible-write <key> <RRGGBB>\n  \
+         openrustygb set-logitech-g915 --confirm-reversible-write <wired|wireless|receiver2> <key> <RRGGBB>\n  \
+         openrustygb set-logitech-g203l --confirm-reversible-write <RRGGBB x3>\n  \
+         openrustygb set-logitech-g600 --confirm-reversible-write <mode> <speed> <RRGGBB>\n  \
+         openrustygb set-logitech-g933 --confirm-reversible-write <zone> <RRGGBB>\n  \
+         openrustygb set-logitech-x56 --confirm-reversible-write <brightness> <RRGGBB>\n  \
+         openrustygb save-logitech-x56 --confirm-persistent-write\n  \
+         openrustygb set-logitech-lightsync --confirm-reversible-write <pid> <zone> <mode> <speed> <brightness> <RRGGBB>\n  \
+         openrustygb set-logitech-hidpp --confirm-reversible-write <feature> <cluster> <effect> <RRGGBB>\n  \
+         openrustygb save-logitech-hidpp --confirm-persistent-write <feature> <cluster> <effect> <RRGGBB>"
+    );
+}
+
+fn probe_logitech() {
+    let endpoints = HidInventory::enumerate().unwrap_or_default();
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        for detector in active_logitech(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Logitech HID endpoint found.");
+    }
+    println!("Probe read HID enumeration only. It did not open a device and did not read DMI.");
+}
+
+fn logitech_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    u16::from_str_radix(
+        text.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X"),
+        16,
+    )
+    .map_err(|_| -> Box<dyn Error> { format!("invalid Logitech PID {text}").into() })
+}
+
+fn one_logitech(kind: LogitechKind) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| active_logitech(endpoint).iter().any(|row| row.kind == kind))
+        .count()
+    {
+        0 => Err("Logitech HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Logitech device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn refuse_logitech() -> Result<(), Box<dyn Error>> {
+    Err("Logitech lighting uses HID reports; this command does not open a HID device".into())
+}
+
+fn logitech_orion(name: &str) -> Result<(LogitechKind, LogitechOrion), Box<dyn Error>> {
+    match name {
+        "g810" => Ok((LogitechKind::G810, G810_ORION)),
+        "g910" => Ok((LogitechKind::G910, G910_ORION)),
+        "gpro" => Ok((LogitechKind::GPro, G810_ORION)),
+        _ => Err(format!("unknown Logitech keyboard {name}").into()),
+    }
+}
+
+fn logitech_g915_link(
+    name: &str,
+) -> Result<(LogitechKind, openrustygb_driver_logitech::G915Link), Box<dyn Error>> {
+    match name {
+        "wired" => Ok((LogitechKind::G915Wired, G915_WIRED)),
+        "wireless" => Ok((LogitechKind::G915, G915_WIRELESS)),
+        "receiver2" => Ok((LogitechKind::G915Receiver2, G915_WIRELESS)),
+        _ => Err(format!("unknown Logitech G915 link {name}").into()),
+    }
+}
+
+fn logitech_lightsync_kind(product: u16) -> Result<LogitechKind, Box<dyn Error>> {
+    match product {
+        0xC084 => Ok(LogitechKind::G203),
+        0xC080 => Ok(LogitechKind::G303),
+        0xC08F => Ok(LogitechKind::G403),
+        0xC085 | 0xC08C => Ok(LogitechKind::GProMouse),
+        _ => Err("product does not use a Lightsync mouse report".into()),
+    }
+}
+
+fn dispatch_logitech_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, color]
+            if command == "set-logitech-g213" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _report = logitech_g213(parse_u8_decimal(zone, "zone")?, parse_rgb(color)?);
+            one_logitech(LogitechKind::G213)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, board, zone, key, color]
+            if command == "set-logitech-g810" && confirmation == "--confirm-reversible-write" =>
+        {
+            let (kind, profile) = logitech_orion(board)?;
+            let parsed = parse_rgb(color)?;
+            let frame = [parse_u8_decimal(key, "key")?, parsed.r, parsed.g, parsed.b];
+            let _frame = logitech_g810_frame(profile, parse_u8_decimal(zone, "zone")?, 1, &frame)?;
+            let _commit = logitech_g810_commit(profile);
+            one_logitech(kind)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, key, color]
+            if command == "set-logitech-g815" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _led = logitech_g815(parse_u8_decimal(key, "key")?, parse_rgb(color)?);
+            let _commit = logitech_g815_commit();
+            one_logitech(LogitechKind::G815)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, link, key, color]
+            if command == "set-logitech-g915" && confirmation == "--confirm-reversible-write" =>
+        {
+            let (kind, profile) = logitech_g915_link(link)?;
+            let _frame = logitech_g915(profile, parse_u8_decimal(key, "key")?, parse_rgb(color)?);
+            one_logitech(kind)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-logitech-g203l" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _reports = logitech_g203l(&parse_rgb_colors(colors)?)?;
+            one_logitech(LogitechKind::G203L)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, color]
+            if command == "set-logitech-g600" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _report = logitech_g600(
+                parse_u8_decimal(mode, "mode")?,
+                parse_u16_decimal(speed, "speed")?,
+                parse_rgb(color)?,
+            );
+            one_logitech(LogitechKind::G600)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, zone, color]
+            if command == "set-logitech-g933" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _report = logitech_g933(parse_u8_decimal(zone, "zone")?, 0x01, parse_rgb(color)?);
+            one_logitech(LogitechKind::G933)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        _ => dispatch_logitech_x56_and_hidpp_write(args),
+    }
+}
+
+fn dispatch_logitech_x56_and_hidpp_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, color]
+            if command == "set-logitech-x56" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _reports = logitech_x56(
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_rgb(color)?,
+            );
+            one_logitech(LogitechKind::X56)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-logitech-x56" && confirmation == "--confirm-persistent-write" =>
+        {
+            let _report = logitech_x56_save();
+            one_logitech(LogitechKind::X56)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            pid,
+            zone,
+            mode,
+            speed,
+            brightness,
+            color,
+        ] if command == "set-logitech-lightsync"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = logitech_pid(pid)?;
+            let kind = logitech_lightsync_kind(product)?;
+            let _report = logitech_lightsync(
+                product,
+                parse_u8_decimal(zone, "zone")?,
+                parse_u8_decimal(mode, "mode")?,
+                parse_u16_decimal(speed, "speed")?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_rgb(color)?,
+            )?;
+            one_logitech(kind)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, feature, cluster, effect, color]
+            if command == "set-logitech-hidpp" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _report = logitech_hidpp(
+                0xFF,
+                parse_u8_decimal(feature, "feature")?,
+                0x30,
+                parse_u8_decimal(cluster, "cluster")?,
+                parse_u8_decimal(effect, "effect")?,
+                parse_rgb(color)?,
+                false,
+            )?;
+            one_logitech(LogitechKind::Hidpp)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        [command, confirmation, feature, cluster, effect, color]
+            if command == "save-logitech-hidpp" && confirmation == "--confirm-persistent-write" =>
+        {
+            let _report = logitech_hidpp(
+                0xFF,
+                parse_u8_decimal(feature, "feature")?,
+                0x30,
+                parse_u8_decimal(cluster, "cluster")?,
+                parse_u8_decimal(effect, "effect")?,
+                parse_rgb(color)?,
+                true,
+            )?;
+            one_logitech(LogitechKind::Hidpp)?;
+            refuse_logitech()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_razer_usage() {
+    println!(
+        "  openrustygb probe-razer\n  \
+         openrustygb set-razer-direct --confirm-reversible-write <pid> <RRGGBB...>\n  \
+         openrustygb set-razer-static --confirm-reversible-write <pid> <RRGGBB>\n  \
+         openrustygb set-razer-kraken --confirm-reversible-write <pid> <RRGGBB>\n  \
+         openrustygb set-razer-kraken-v3 --confirm-reversible-write <pid> <RRGGBB...>\n  \
+         openrustygb set-razer-kraken-v4 --confirm-reversible-write <pid> <RRGGBB...>\n  \
+         openrustygb set-razer-hanbo --confirm-reversible-write <zone> <RRGGBB...>"
+    );
+}
+
+fn probe_razer() {
+    let endpoints = HidInventory::enumerate().unwrap_or_default();
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_razer(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Razer HID endpoint found.");
+    }
+    println!("Probe read HID enumeration only. It did not open a device and did not read DMI.");
+}
+
+fn razer_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    u16::from_str_radix(
+        text.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X"),
+        16,
+    )
+    .map_err(|_| -> Box<dyn Error> { format!("invalid Razer PID {text}").into() })
+}
+
+fn one_razer(kind: RazerKind, product: u16) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| {
+            match_razer(endpoint).is_some_and(|row| row.kind == kind && row.product == product)
+        })
+        .count()
+    {
+        0 => Err("Razer HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Razer device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn one_razer_matrix(product: u16) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| {
+            match_razer(endpoint).is_some_and(|row| {
+                row.product == product && matches!(row.kind, RazerKind::Standard | RazerKind::Argb)
+            })
+        })
+        .count()
+    {
+        0 => Err("Razer HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Razer device of that kind found; refusing to choose".into()),
+    }
+}
+
+fn refuse_razer() -> Result<(), Box<dyn Error>> {
+    Err("Razer lighting uses HID reports; this command does not open a HID device".into())
+}
+
+fn dispatch_razer_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, pid, colors @ ..]
+            if command == "set-razer-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = razer_pid(pid)?;
+            let reports = razer_direct(product, &parse_rgb_colors(colors)?)?;
+            if reports.is_empty() {
+                return Err("this Razer product sends no direct report".into());
+            }
+            one_razer_matrix(product)?;
+            refuse_razer()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, color]
+            if command == "set-razer-static" && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = razer_pid(pid)?;
+            let reports = razer_static(product, parse_rgb(color)?)?;
+            if reports.is_empty() {
+                return Err("this Razer product sends no static report".into());
+            }
+            one_razer_matrix(product)?;
+            refuse_razer()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, color]
+            if command == "set-razer-kraken" && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = razer_pid(pid)?;
+            let _reports = razer_kraken_static(product, parse_rgb(color)?)?;
+            one_razer(RazerKind::Kraken, product)?;
+            refuse_razer()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, colors @ ..]
+            if command == "set-razer-kraken-v3" && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = razer_pid(pid)?;
+            let _report = razer_kraken_v3(product, &parse_rgb_colors(colors)?)?;
+            one_razer(RazerKind::KrakenV3, product)?;
+            refuse_razer()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, colors @ ..]
+            if command == "set-razer-kraken-v4" && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = razer_pid(pid)?;
+            let _report = razer_kraken_v4(product, &parse_rgb_colors(colors)?)?;
+            one_razer(RazerKind::KrakenV4, product)?;
+            refuse_razer()?;
+            Ok(true)
+        }
+        [command, confirmation, zone, colors @ ..]
+            if command == "set-razer-hanbo" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _report = razer_hanbo(parse_u8_decimal(zone, "zone")?, &parse_rgb_colors(colors)?)?;
+            one_razer(RazerKind::Hanbo, 0x0F35)?;
+            refuse_razer()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_aura_usb_usage() {
+    println!(
+        "  openrustygb probe-aura-usb\n  \
+         openrustygb set-aura-direct --confirm-reversible-write <device> <RRGGBB...>\n  \
+         openrustygb set-aura-mainboard --confirm-reversible-write <channel> <mode> <RRGGBB>\n  \
+         openrustygb set-aura-keyboard --confirm-reversible-write <led> <RRGGBB>\n  \
+         openrustygb set-aura-tuf --confirm-reversible-write <pid> <led> <RRGGBB>\n  \
+         openrustygb set-aura-mouse --confirm-reversible-write <pid> <zone> <mode> <RRGGBB> <direction> <speed> <brightness>\n  \
+         openrustygb save-aura-mouse --confirm-persistent-write\n  \
+         openrustygb set-aura-strix --confirm-reversible-write <RRGGBB>\n  \
+         openrustygb set-aura-monitor --confirm-reversible-write <pid> <led> <RRGGBB>\n  \
+         openrustygb set-aura-mousemat --confirm-reversible-write <RRGGBB x15>\n  \
+         openrustygb set-aura-headset --confirm-reversible-write <RRGGBB x18>\n  \
+         openrustygb set-aura-ally --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-aura-spatha --confirm-reversible-write <RRGGBB x3>"
+    );
+}
+
+fn probe_aura_usb() {
+    let endpoints = HidInventory::enumerate().unwrap_or_default();
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_aura_usb(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage page {:04X} usage {:04X}",
+                detector.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No ASUS Aura USB HID endpoint found.");
+    }
+    println!("Probe read HID enumeration only. It did not open a device and did not read DMI.");
+}
+
+fn one_aura_usb(kind: AuraUsbKind) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    match endpoints
+        .iter()
+        .filter(|endpoint| match_aura_usb(endpoint).is_some_and(|row| row.kind == kind))
+        .count()
+    {
+        0 => Err("ASUS Aura USB HID endpoint not found".into()),
+        1 => Ok(()),
+        _ => {
+            Err("more than one ASUS Aura USB device of that kind found; refusing to choose".into())
+        }
+    }
+}
+
+fn refuse_aura_usb() -> Result<(), Box<dyn Error>> {
+    Err("ASUS Aura USB lighting uses HID reports; this command does not open a HID device".into())
+}
+
+fn aura_pid(text: &str) -> Result<u16, Box<dyn Error>> {
+    u16::from_str_radix(
+        text.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X"),
+        16,
+    )
+    .map_err(|_| -> Box<dyn Error> { format!("invalid Aura USB PID {text}").into() })
+}
+
+fn dispatch_aura_usb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, device, colors @ ..]
+            if command == "set-aura-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packets = aura_direct(
+                parse_u8_decimal(device, "device")?,
+                &parse_rgb_colors(colors)?,
+            );
+            one_aura_usb(AuraUsbKind::Addressable)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, channel, mode, color]
+            if command == "set-aura-mainboard" && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = parse_u8_decimal(mode, "mode")?;
+            let _effect = mainboard_effect(parse_u8_decimal(channel, "channel")?, mode, false);
+            if mode != 0xFF {
+                let _color = mainboard_color(0, 1, parse_rgb(color)?, false)?;
+            }
+            one_aura_usb(AuraUsbKind::Mainboard)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, led, color]
+            if command == "set-aura-keyboard" && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb(color)?;
+            let frame = [parse_u8_decimal(led, "LED")?, parsed.r, parsed.g, parsed.b];
+            let _packets = aura_keyboard(&[frame]);
+            one_aura_usb(AuraUsbKind::Keyboard)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, led, color]
+            if command == "set-aura-tuf" && confirmation == "--confirm-reversible-write" =>
+        {
+            let product = aura_pid(pid)?;
+            let _packets = tuf_leds(
+                tuf_per_led(product),
+                &[(parse_u8_decimal(led, "LED")?, parse_rgb(color)?)],
+            );
+            one_aura_usb(AuraUsbKind::TufKeyboard)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        _ => dispatch_aura_usb_peripheral_write(args),
+    }
+}
+
+fn dispatch_aura_usb_peripheral_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            pid,
+            zone,
+            mode,
+            color,
+            direction,
+            speed,
+            brightness,
+        ] if command == "set-aura-mouse" && confirmation == "--confirm-reversible-write" => {
+            let _packet = aura_mouse_mode(AuraMouseMode {
+                product: aura_pid(pid)?,
+                zone: parse_u8_decimal(zone, "zone")?,
+                mode: parse_u8_decimal(mode, "mode")?,
+                color: parse_rgb(color)?,
+                direction: parse_u8_decimal(direction, "direction")?,
+                random: false,
+                speed: parse_u8_decimal(speed, "speed")?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+            });
+            one_aura_usb(AuraUsbKind::Mouse)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-aura-mouse" && confirmation == "--confirm-persistent-write" =>
+        {
+            let _packet = aura_mouse_save();
+            one_aura_usb(AuraUsbKind::Mouse)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-aura-strix" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = strix_direct(&[parse_rgb(color)?])?;
+            one_aura_usb(AuraUsbKind::StrixLc)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, pid, led, color]
+            if command == "set-aura-monitor" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _reports = monitor_led(
+                aura_pid(pid)?,
+                parse_u8_decimal(led, "LED")?,
+                parse_rgb(color)?,
+            );
+            one_aura_usb(AuraUsbKind::Monitor)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-aura-mousemat" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = aura_mousemat(&parse_rgb_colors(colors)?)?;
+            one_aura_usb(AuraUsbKind::Mousemat)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-aura-headset" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packets = aura_headset(&parse_rgb_colors(colors)?)?;
+            one_aura_usb(AuraUsbKind::Headset)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-aura-ally" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = ally_leds(&parse_rgb_colors(colors)?)?;
+            one_aura_usb(AuraUsbKind::Ally)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "set-aura-spatha" && confirmation == "--confirm-reversible-write" =>
+        {
+            let _packet = spatha_direct(&parse_rgb_colors(colors)?)?;
+            one_aura_usb(AuraUsbKind::Spatha)?;
+            refuse_aura_usb()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn dispatch_glorious_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
@@ -1498,6 +10479,237 @@ fn dispatch_areson_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     Ok(true)
 }
 
+fn probe_yeelight(ip: &str, host_ip: &str, mode: &str) -> Result<(), Box<dyn Error>> {
+    let music_mode = match mode {
+        "standard" => false,
+        "music" => true,
+        _ => return Err("Yeelight mode must be standard or music".into()),
+    };
+    let configured_host = if host_ip == "auto" { "" } else { host_ip };
+    let device = YeelightDevice::new(ip, configured_host, music_mode);
+    println!(
+        "Configured Yeelight target: {} (music mode: {}, host IP: {}).",
+        device.location(),
+        device.music_mode,
+        if device.host_ip.is_empty() {
+            "auto"
+        } else {
+            &device.host_ip
+        }
+    );
+    println!(
+        "Probe completed from configuration only; no socket was opened and no data was written."
+    );
+    Ok(())
+}
+
+fn dispatch_yeelight_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, ip, color]
+            if command == "set-yeelight" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_yeelight_standard(ip, parse_rgb(color)?)?;
+            Ok(true)
+        }
+        [command, confirmation, ip, host_ip, color]
+            if command == "set-yeelight-music" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_yeelight_music(ip, host_ip, parse_rgb(color)?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Limit for each connect, read, and write against a configured network device.
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn with_network_timeouts(stream: TcpStream) -> io::Result<TcpStream> {
+    stream.set_read_timeout(Some(NETWORK_TIMEOUT))?;
+    stream.set_write_timeout(Some(NETWORK_TIMEOUT))?;
+    Ok(stream)
+}
+
+/// Tries each resolved address in order, like `TcpStream::connect`, without blocking forever.
+fn connect_tcp(target: impl ToSocketAddrs) -> io::Result<TcpStream> {
+    let mut last_error = None;
+    for address in target.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, NETWORK_TIMEOUT) {
+            Ok(stream) => return with_network_timeouts(stream),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "could not resolve to any addresses",
+        )
+    }))
+}
+
+/// Unrelated peers must neither receive the color nor extend the deadline.
+fn accept_within(listener: &TcpListener, peer: IpAddr, timeout: Duration) -> io::Result<TcpStream> {
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((stream, remote)) if remote.ip() == peer => {
+                stream.set_nonblocking(false)?;
+                return with_network_timeouts(stream);
+            }
+            Ok(_) => {}
+            // A peer that gives up before accept must not end the wait for the bulb.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the device did not connect back in time",
+    ))
+}
+
+fn set_yeelight_standard(ip: &str, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let mut power = connect_tcp((ip, YEELIGHT_CONTROL_PORT))?;
+    YeelightPowerOnCommand::new().apply(&mut power)?;
+    drop(power);
+
+    let mut update = connect_tcp((ip, YEELIGHT_CONTROL_PORT))?;
+    YeelightColorCommand::new(color).apply_normal(&mut update)?;
+    println!("Applied one explicitly confirmed reversible Yeelight standard-mode update.");
+    Ok(())
+}
+
+fn set_yeelight_music(ip: &str, host_ip: &str, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let mut power = connect_tcp((ip, YEELIGHT_CONTROL_PORT))?;
+    let bulb = power.peer_addr()?;
+    let host = if host_ip == "auto" {
+        power.local_addr()?.ip()
+    } else {
+        host_ip.parse::<IpAddr>()?
+    };
+    if host.is_unspecified() || host.is_multicast() || host.is_ipv4() != bulb.is_ipv4() {
+        return Err("expected a local Yeelight callback address in the bulb's IP family".into());
+    }
+
+    let mut chosen = None;
+    for port in YEELIGHT_MUSIC_PORT_START..=u16::MAX {
+        match TcpListener::bind((host, port)) {
+            Ok(listener) => {
+                chosen = Some((listener, port));
+                break;
+            }
+            // Windows reports ports in its reserved ranges as PermissionDenied.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let (listener, music_port) = chosen.ok_or("no Yeelight music-mode server port available")?;
+    YeelightPowerOnCommand::new().apply(&mut power)?;
+    drop(power);
+    let mut control = connect_tcp(bulb)?;
+    YeelightMusicModeCommand::new(&host.to_string(), music_port).apply(&mut control)?;
+    drop(control);
+
+    let mut music_stream = accept_within(&listener, bulb.ip(), NETWORK_TIMEOUT)?;
+    YeelightColorCommand::new(color).apply_music(&mut music_stream)?;
+    println!("Applied one explicitly confirmed reversible Yeelight music-mode update.");
+    Ok(())
+}
+
+fn print_yeelight_usage() {
+    eprintln!(
+        "  openrustygb probe-yeelight <IP> <HOST-IP|auto> <standard|music>\n  \
+         openrustygb set-yeelight --confirm-reversible-write <IP> RRGGBB\n  \
+         openrustygb set-yeelight-music --confirm-reversible-write <IP> <HOST-IP|auto> RRGGBB"
+    );
+}
+
+fn print_linux_led_usage() {
+    eprintln!(
+        "  openrustygb probe-linux-led <NAME> <RED-PATH|-> <GREEN-PATH|-> <BLUE-PATH|-> <RGB-PATH|->\n  \
+         openrustygb set-linux-led --confirm-reversible-write \
+         <NAME> <RED-PATH|-> <GREEN-PATH|-> <BLUE-PATH|-> <RGB-PATH|-> RRGGBB"
+    );
+}
+
+fn print_led_strip_usage() {
+    eprintln!(
+        "  openrustygb probe-led-strip\n  \
+         openrustygb set-led-strip --confirm-reversible-write \
+         <keyboard_visualizer|adalight|tpm2> <port> <RRGGBB-colors>"
+    );
+}
+
+fn probe_led_strip() -> Result<(), Box<dyn Error>> {
+    let ports = SerialInventory::port_names()?;
+    if ports.is_empty() {
+        println!("No serial ports currently enumerated for LED strip devices.");
+    } else {
+        for port in &ports {
+            println!("Found serial port {port} (settings key {LED_STRIP_SETTINGS_KEY})");
+        }
+    }
+    println!(
+        "Probe completed by serial port-name enumeration only; no port was opened and no bytes were written."
+    );
+    Ok(())
+}
+
+fn set_led_strip(
+    protocol: LedStripProtocol,
+    port_name: &str,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    if matches!(protocol, LedStripProtocol::BasicI2c) {
+        return Err("LED strip basic_i2c requires SMBus, which is not on this CLI".into());
+    }
+    if colors.is_empty() {
+        return Err("LED strip requires at least one color".into());
+    }
+    let ports = SerialInventory::port_names()?;
+    let matches: Vec<_> = ports.into_iter().filter(|port| port == port_name).collect();
+    let [port] = matches.as_slice() else {
+        return Err(if matches.is_empty() {
+            "approved LED strip serial port not found".into()
+        } else {
+            "more than one LED strip serial port matches that name; refusing to choose".into()
+        });
+    };
+    let mut output = NamedSerialConnection::open(port, SerialConfig::new(LED_STRIP_BAUD))?;
+    apply_led_strip(&mut output, protocol, colors)?;
+    println!("Applied one explicitly confirmed reversible LED strip Direct update to {port}.");
+    Ok(())
+}
+
+fn dispatch_led_strip_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, protocol, port, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-led-strip" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let protocol = LedStripProtocol::from_settings(protocol).ok_or_else(|| {
+        format!("LED strip protocol must be keyboard_visualizer, adalight, or tpm2; got {protocol}")
+    })?;
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_led_strip(protocol, port, &colors?)?;
+    Ok(true)
+}
+
 fn dispatch_redragon_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     let [command, confirmation, mode, color] = args else {
         return Ok(false);
@@ -1510,6 +10722,138 @@ fn dispatch_redragon_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
         color: parse_rgb(color)?,
     })?;
     Ok(true)
+}
+
+fn probe_robobloq() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_robobloq(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact Robobloq Monitor Light Strip endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Robobloq Monitor Light Strip endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed using HID metadata enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn find_robobloq_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_robobloq);
+    let endpoint = exact
+        .next()
+        .ok_or("exact Robobloq Monitor Light Strip endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one exact Robobloq Monitor Light Strip endpoint found; refusing to choose"
+                .into(),
+        );
+    }
+    Ok(endpoint)
+}
+
+fn parse_robobloq_dynamic_mode(value: &str) -> Result<RobobloqDynamicMode, Box<dyn Error>> {
+    match value {
+        "rainbow-wave" => Ok(RobobloqDynamicMode::RainbowWave),
+        "breathing" => Ok(RobobloqDynamicMode::Breathing),
+        "twist" => Ok(RobobloqDynamicMode::Twist),
+        "beat" => Ok(RobobloqDynamicMode::Beat),
+        "twirl" => Ok(RobobloqDynamicMode::Twirl),
+        "lemon" => Ok(RobobloqDynamicMode::Lemon),
+        "electric" => Ok(RobobloqDynamicMode::Electric),
+        _ => Err(format!("unknown Robobloq dynamic mode {value}").into()),
+    }
+}
+
+fn with_initialized_robobloq<F>(operation: F) -> Result<(), Box<dyn Error>>
+where
+    F: FnOnce(
+        &mut HidOutput<ROBOBLOQ_REPORT_LEN>,
+        &mut RobobloqState,
+        usize,
+    ) -> Result<(), Box<dyn Error>>,
+{
+    let endpoint = find_robobloq_endpoint()?;
+    let mut io = HidOutput::<ROBOBLOQ_REPORT_LEN>::open_matching(&endpoint, ROBOBLOQ_MATCH)?;
+    let mut state = RobobloqState::default();
+
+    let led_count =
+        startup_robobloq(&mut io, &mut state)?.map_or(0, |info| usize::from(info.led_count));
+    operation(&mut io, &mut state, led_count)
+}
+
+fn dispatch_robobloq_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color, brightness]
+            if command == "set-robobloq-static" && confirmation == "--confirm-persistent-write" =>
+        {
+            let color = parse_rgb(color)?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            with_initialized_robobloq(move |io, state, led_count| {
+                let led_count = u8::try_from(led_count)
+                    .map_err(|_| "Robobloq LED count does not fit the native byte field")?;
+                set_robobloq_static(io, state, led_count, color, brightness)?;
+                Ok(())
+            })?;
+            println!("Applied one guarded persistent-lifecycle Robobloq Static transaction.");
+            Ok(true)
+        }
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-robobloq-direct" && confirmation == "--confirm-persistent-write" =>
+        {
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let colors = parse_rgb_colors(colors)?;
+            with_initialized_robobloq(move |io, state, led_count| {
+                set_robobloq_brightness(io, state, brightness)?;
+                set_robobloq_direct(io, state, led_count, &colors)?;
+                Ok(())
+            })?;
+            println!("Applied one guarded persistent-lifecycle Robobloq Direct transaction.");
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed]
+            if command == "set-robobloq-dynamic"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let mode = parse_robobloq_dynamic_mode(mode)?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            with_initialized_robobloq(move |io, state, _| {
+                set_robobloq_dynamic_mode(io, state, mode)?;
+                set_robobloq_brightness(io, state, brightness)?;
+                set_robobloq_dynamic_speed(io, state, speed)?;
+                Ok(())
+            })?;
+            println!("Applied one guarded persistent-lifecycle Robobloq dynamic transaction.");
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-robobloq-off" && confirmation == "--confirm-persistent-write" =>
+        {
+            with_initialized_robobloq(|io, state, led_count| {
+                let led_count = u8::try_from(led_count)
+                    .map_err(|_| "Robobloq LED count does not fit the native byte field")?;
+                turn_off_robobloq(io, state, led_count)?;
+                Ok(())
+            })?;
+            println!("Applied one guarded persistent-lifecycle Robobloq Off transaction.");
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn dispatch_aorus_case_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
@@ -1525,6 +10869,195 @@ fn dispatch_aorus_case_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
         brightness: parse_u8_decimal(brightness, "brightness")?,
         speed: parse_u8_decimal(speed, "speed")?,
     })?;
+    Ok(true)
+}
+
+fn probe_amd_wraith() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_amd_wraith(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact AMD Wraith Prism endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found AMD Wraith Prism endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed using HID metadata enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn find_amd_wraith_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_amd_wraith);
+    let endpoint = exact
+        .next()
+        .ok_or("exact AMD Wraith Prism endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one exact AMD Wraith Prism endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(endpoint)
+}
+
+fn parse_amd_wraith_mode(value: &str) -> Result<AmdWraithMode, Box<dyn Error>> {
+    match value {
+        "breathing" => Ok(AmdWraithMode::Breathing),
+        "spectrum-cycle" => Ok(AmdWraithMode::SpectrumCycle),
+        "rainbow-wave" => Ok(AmdWraithMode::RainbowWave),
+        "bounce" => Ok(AmdWraithMode::Bounce),
+        "chase" => Ok(AmdWraithMode::Chase),
+        "swirl" => Ok(AmdWraithMode::Swirl),
+        _ => Err(format!("unknown AMD Wraith Prism mode {value}").into()),
+    }
+}
+
+fn set_amd_wraith_direct(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_amd_wraith_endpoint()?;
+    let mut io = HidOutput::<AMD_WRAITH_REPORT_LEN>::open_matching(&endpoint, AMD_WRAITH_MATCH)?;
+    let firmware = amd_wraith_firmware(&mut io)?;
+    apply_amd_wraith_direct(&mut io, colors)?;
+    println!(
+        "Applied one guarded reversible AMD Wraith Prism Direct transaction (firmware {firmware})."
+    );
+    Ok(())
+}
+
+fn set_amd_wraith_effect(effect: AmdWraithEffect) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_amd_wraith_endpoint()?;
+    let mut io = HidOutput::<AMD_WRAITH_REPORT_LEN>::open_matching(&endpoint, AMD_WRAITH_MATCH)?;
+    let firmware = amd_wraith_firmware(&mut io)?;
+    effect.apply(&mut io)?;
+    println!(
+        "Applied one guarded reversible AMD Wraith Prism effect transaction (firmware {firmware})."
+    );
+    Ok(())
+}
+
+fn dispatch_amd_wraith_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-amd-wraith-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_amd_wraith_direct(&parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            speed,
+            brightness,
+            color_mode,
+            colors @ ..,
+        ] if command == "set-amd-wraith-effect" && confirmation == "--confirm-reversible-write" => {
+            let mode = parse_amd_wraith_mode(mode)?;
+            let colors = match color_mode.as_str() {
+                "none" if colors.is_empty() => AmdWraithEffectColors::None,
+                "random" if colors.is_empty() => AmdWraithEffectColors::Random,
+                "specific" if colors.len() == 3 => AmdWraithEffectColors::Specific([
+                    parse_rgb(&colors[0])?,
+                    parse_rgb(&colors[1])?,
+                    parse_rgb(&colors[2])?,
+                ]),
+                _ => return Err("AMD Wraith effect colors must be `none`, `random`, or `specific` followed by exactly three RRGGBB colors".into()),
+            };
+            set_amd_wraith_effect(AmdWraithEffect {
+                mode,
+                speed: parse_u8_decimal(speed, "speed")?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                colors,
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_atc800_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    if args.len() < 6 {
+        return Ok(false);
+    }
+    if args[0] != "set-aorus-atc800" || args[1] != "--confirm-persistent-write" {
+        return Ok(false);
+    }
+    let brightness = parse_u8_decimal(&args[4], "brightness")?;
+    let speed = parse_u8_decimal(&args[5], "speed")?;
+    if brightness > 5 {
+        return Err("ATC800 brightness must be in 0..=5".into());
+    }
+    if speed > 5 {
+        return Err("ATC800 speed must be in 0..=5".into());
+    }
+    let command = Atc800Command {
+        target: parse_atc800_target(&args[2])?,
+        mode: parse_atc800_mode(&args[3])?,
+        brightness,
+        speed,
+        colors: parse_rgb_colors(&args[6..])?,
+    };
+    set_atc800_mode(command)?;
+    Ok(true)
+}
+
+fn dispatch_castor3_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    if args.len() < 5
+        || args[0] != "set-gigabyte-castor3"
+        || args[1] != "--confirm-reversible-write"
+    {
+        return Ok(false);
+    }
+    let mode = parse_castor3_mode(&args[2])?;
+    let speed = parse_u8_decimal(&args[3], "speed")?;
+    let brightness = parse_u8_decimal(&args[4], "brightness")?;
+    let colors = parse_rgb_colors(&args[5..])?;
+    set_castor3_mode(mode, speed, brightness, &colors)?;
+    Ok(true)
+}
+
+fn dispatch_realtek_argb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    if args.len() < 8 || args[0] != "set-realtek-argb" || args[1] != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let group = usize::from(parse_u8_decimal(&args[2], "group")?);
+    let mode = parse_realtek_mode(&args[3])?;
+    let speed = parse_u8_decimal(&args[4], "speed")?;
+    let brightness = parse_u8_decimal(&args[5], "brightness")?;
+    let direction_right = match args[6].as_str() {
+        "left" => false,
+        "right" => true,
+        _ => return Err("Realtek ARGB direction must be left or right".into()),
+    };
+    let random_color = match args[7].as_str() {
+        "fixed" => false,
+        "random" => true,
+        _ => return Err("Realtek ARGB color source must be fixed or random".into()),
+    };
+    let colors = parse_rgb_colors(&args[8..])?;
+    set_realtek_argb(
+        group,
+        mode,
+        RealtekEffectSettings {
+            speed,
+            brightness,
+            direction_right,
+            random_color,
+        },
+        &colors,
+    )?;
     Ok(true)
 }
 
@@ -1560,10 +11093,135 @@ fn dispatch_ek_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
 }
 
 fn dispatch_variable_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    if dispatch_per_led_write(args)? {
-        return Ok(true);
-    }
+    dispatch_in_order(VARIABLE_WRITERS, args)
+}
 
+fn dispatch_asrock_polychrome_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, model, mode, speed, color]
+            if command == "set-asrock-polychrome-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asrock_polychrome_mode(
+                parse_asrock_polychrome_model(model)?,
+                parse_asrock_polychrome_mode(mode)?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_rgb(color)?,
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, model, zone_type, led_count]
+            if command == "set-asrock-polychrome-zone-size"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asrock_polychrome_zone_size(
+                parse_asrock_polychrome_model(model)?,
+                parse_u8_decimal(zone_type, "raw zone")?,
+                usize::from(parse_u8_decimal(led_count, "LED count")?),
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, model, specs @ ..]
+            if command == "set-asrock-polychrome-direct"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asrock_polychrome_direct(
+                parse_asrock_polychrome_model(model)?,
+                &parse_asrock_polychrome_direct_specs(specs)?,
+            )?;
+            Ok(true)
+        }
+        _ => dispatch_jginyue_and_microphone_write(args),
+    }
+}
+
+fn dispatch_jginyue_and_microphone_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, port, area, colors @ ..]
+            if command == "set-jginyue-v2-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_jginyue_v2_direct(
+                port,
+                parse_jginyue_v2_area(area)?,
+                &parse_rgb_colors(colors)?,
+            )?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            area,
+            mode,
+            led_count,
+            speed,
+            brightness,
+            direction,
+            colors @ ..,
+        ] if command == "set-jginyue-v2-mode" && confirmation == "--confirm-reversible-write" => {
+            set_jginyue_v2_mode(
+                parse_jginyue_v2_area(area)?,
+                parse_jginyue_v2_mode(mode)?,
+                usize::from(parse_u8_decimal(led_count, "LED count")?),
+                parse_u8_decimal(speed, "speed")?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_jginyue_direction(direction)?,
+                &parse_rgb_colors(colors)?,
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, zone, colors @ ..]
+            if command == "set-jginyue-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_jginyue_direct(parse_jginyue_zone(zone)?, &parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        [command, confirmation, zone, led_count]
+            if command == "set-jginyue-zone-size"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_jginyue_zone_size(
+                parse_jginyue_zone(zone)?,
+                usize::from(parse_u8_decimal(led_count, "LED count")?),
+            )?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            color,
+            speed,
+            brightness,
+            direction,
+            header1_leds,
+            header2_leds,
+        ] if command == "set-jginyue-mode" && confirmation == "--confirm-reversible-write" => {
+            set_jginyue_mode(
+                parse_jginyue_mode(mode)?,
+                parse_rgb(color)?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_jginyue_direction(direction)?,
+                [
+                    parse_u8_decimal(header1_leds, "header 1 LED count")?,
+                    parse_u8_decimal(header2_leds, "header 2 LED count")?,
+                ],
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, colors @ ..]
+            if command == "save-hyperx-microphone-v2"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            save_hyperx_microphone_v2_colors(&parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_single_device_mode_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     match args {
         [command, confirmation, mode, color, brightness, speed]
             if command == "set-aorus-m2" && confirmation == "--confirm-reversible-write" =>
@@ -1624,6 +11282,46 @@ fn dispatch_variable_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
             ])?;
             Ok(true)
         }
+        _ => dispatch_nzxt_keychron_and_lego_write(args),
+    }
+}
+
+fn dispatch_nzxt_keychron_and_lego_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, speed, direction, colors @ ..]
+            if command == "set-nzxt-hue1" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            set_nzxt_hue1(mode, speed, direction, &colors)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            random,
+            color,
+            colors @ ..,
+        ] if command == "set-keychron-keyboard" && confirmation == "--confirm-persistent-write" => {
+            let colors = parse_rgb_colors(colors)?;
+            set_keychron_keyboard(
+                parse_keychron_mode(mode)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_u8_decimal(direction, "direction")?,
+                parse_u8_decimal(random, "random")? != 0,
+                if color.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(parse_rgb(color)?)
+                },
+                &colors,
+            )?;
+            Ok(true)
+        }
         [command, confirmation, mode, center, left, right]
             if command == "set-lego-toypad"
                 && confirmation == "--confirm-reversible-write"
@@ -1662,7 +11360,10 @@ fn dispatch_per_led_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
         command.as_str(),
         "set-anne-pro-2"
             | "set-asus-monitor"
+            | "set-cryorig-h7-quad-lumi"
             | "set-hyperx-mousemat"
+            | "set-hyperx-microphone"
+            | "set-hyperx-microphone-v2"
             | "set-dark-project"
             | "set-stream-deck"
             | "set-skydimo"
@@ -1681,7 +11382,10 @@ fn dispatch_per_led_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     match command.as_str() {
         "set-anne-pro-2" => set_anne_pro_2_colors(&colors)?,
         "set-asus-monitor" => set_asus_monitor_colors(colors)?,
+        "set-cryorig-h7-quad-lumi" => set_cryorig_command(CryorigCommand::Direct(colors))?,
         "set-hyperx-mousemat" => set_hyperx_mousemat_colors(colors)?,
+        "set-hyperx-microphone" => set_hyperx_microphone_colors(&colors)?,
+        "set-hyperx-microphone-v2" => set_hyperx_microphone_v2_colors(&colors)?,
         "set-dark-project" => set_dark_project_colors(colors)?,
         "set-stream-deck" => set_stream_deck_colors(colors)?,
         "set-skydimo" => set_skydimo_colors(colors)?,
@@ -1704,16 +11408,30 @@ fn dispatch_per_led_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     Ok(true)
 }
 
+#[allow(clippy::too_many_lines)]
 fn print_usage() {
     eprintln!(
-        "Usage:\n  openrustygb probe-aoc-amm700\n  openrustygb probe-aoc-gm500\n  openrustygb probe-aorus-m2\n  openrustygb probe-asus-monitor\n  openrustygb probe-haste2\n  \
+        "Usage:\n  openrustygb --help\n  openrustygb --gui [--plugins <directory>]\n  openrustygb probe-a4tech-bloody\n  openrustygb set-a4tech-b820r --confirm-reversible-write <104-RRGGBB-colors>\n  openrustygb set-a4tech-bloody --confirm-reversible-write <w60-pro|w70-max|w90-max|w90-pro|mp50rs> <RRGGBB...>\n  openrustygb probe-msi-optix\n  openrustygb set-msi-optix-direct --confirm-reversible-write <brightness-0-100> <12-RRGGBB-colors>\n  openrustygb set-msi-optix-mode --confirm-reversible-write <mode> <brightness-0-100> <speed-0-2> <RRGGBB...>\n  openrustygb probe-aoc-amm700\n  openrustygb probe-aoc-gm500\n  openrustygb probe-aorus-m2\n  openrustygb probe-asus-monitor\n  openrustygb probe-haste2\n  \
          openrustygb probe-aorus-case\n  \
+         openrustygb probe-amd-wraith-prism\n  \
+         openrustygb set-amd-wraith-direct --confirm-reversible-write <17-RRGGBB-colors>\n  \
+         openrustygb set-amd-wraith-effect --confirm-reversible-write <breathing|spectrum-cycle|rainbow-wave|bounce|chase|swirl> <speed-0-4> <brightness> <none|random|specific> [LOGO FAN RING]\n  \
+         openrustygb probe-aorus-atc800\n  \
          openrustygb probe-clevo-lightbar\n  \
          openrustygb probe-areson\n  \
          openrustygb probe-redragon\n  \
+         openrustygb probe-robobloq-light-strip\n  \
+         openrustygb set-robobloq-static --confirm-persistent-write RRGGBB <brightness-1-255>\n  \
+         openrustygb set-robobloq-direct --confirm-persistent-write <brightness-1-255> <RRGGBB...>\n  \
+         openrustygb set-robobloq-dynamic --confirm-persistent-write <rainbow-wave|breathing|twist|beat|twirl|lemon|electric> <brightness-1-255> <speed-0-100>\n  \
+         openrustygb set-robobloq-off --confirm-persistent-write\n  \
          openrustygb probe-dream-cheeky\n  \
          openrustygb probe-ek-loop-connect\n  \
          openrustygb probe-dark-project\n  \
+         openrustygb probe-edifier-halo\n  \
+         openrustygb set-edifier-ambient --confirm-persistent-write <breathing|rainbow|static|glittering|light-flow|dynamic-shadows> RRGGBB <brightness-1-3> <speed-1-10>\n  \
+         openrustygb set-edifier-screen-color --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-edifier-screen-mode --confirm-reversible-write <clock|category> <index> RRGGBB\n  \
          openrustygb probe-stream-deck\n  \
          openrustygb probe-sayo\n  \
          openrustygb probe-skydimo\n  \
@@ -1723,6 +11441,8 @@ fn print_usage() {
          openrustygb probe-hyte-keeb-tkl\n  \
          openrustygb probe-intel-arc-a770-le\n  \
          openrustygb probe-hyperx-mousemat\n  \
+         openrustygb probe-hyperx-microphone\n  \
+         openrustygb probe-hyperx-microphone-v2\n  \
          openrustygb probe-instant-mouse\n  \
          openrustygb probe-lego-toypad\n  \
          openrustygb probe-luxafor\n  \
@@ -1735,7 +11455,14 @@ fn print_usage() {
          openrustygb probe-viper-v550\n  \
          openrustygb probe-thingm-blink\n  \
          openrustygb probe-tecknet-m008\n  \
+         openrustygb probe-srgbmods\n  \
          openrustygb probe-faustus\n  \
+         openrustygb probe-viewsonic-monitor\n  \
+         openrustygb probe-das-keyboard\n  \
+         openrustygb set-das-keyboard --confirm-reversible-write \
+         <direct|flashing|breathing|spectrum-cycle> <131-RRGGBB-colors>\n  \
+         openrustygb set-viewsonic-qg --confirm-persistent-write <off|custom|rainbow-wave|breathing|waterfall|elite> <BASE-RRGGBB> <REAR-RRGGBB>\n  \
+         openrustygb set-viewsonic-qc --confirm-persistent-write <off|static|breathing|rainbow|warp-speed|stack> <BASE-RRGGBB> <REAR-RRGGBB>\n  \
          openrustygb set-asus-monitor --confirm-reversible-write <RRGGBB...>\n  \
          openrustygb set-aoc-amm700 --confirm-reversible-write \
          <static|spectrum|breathing|breathing-random|flashing|flashing-random|wave|rainbow-wave> \
@@ -1749,6 +11476,9 @@ fn print_usage() {
          openrustygb set-aorus-case --confirm-reversible-write \
          <custom|off|breathing|spectrum|flashing|double-flashing> \
          RRGGBB <brightness> <speed>\n  \
+         openrustygb set-aorus-atc800 --confirm-persistent-write \
+         <fan|top|both> <off|custom|breathing|spectrum-cycle|flashing|double-flashing|gradient|color-shift|rainbow-wave|radiate|rainbow-loop|tricolor> \
+         <brightness-0-5> <speed-0-5> [RRGGBB...]\n  \
          openrustygb set-clevo-lightbar --confirm-reversible-write \
          <direct|breathing|wave|bounce|marquee|scan|off> \
          RRGGBB <brightness> <speed>\n  \
@@ -1758,7 +11488,11 @@ fn print_usage() {
          openrustygb set-redragon --confirm-reversible-write \
          <static|wave|breathing|breathing-random|rainbow|flashing> RRGGBB\n  \
          openrustygb set-haste2-color --confirm-reversible-write RRGGBB\n  \
+         openrustygb preview-haste2-color --confirm-reversible-write RRGGBB (3 seconds, up to 75 frames, no restore)\n  \
          openrustygb set-hyperx-mousemat --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-hyperx-microphone --confirm-reversible-write <TOP-RRGGBB> <BOTTOM-RRGGBB>\n  \
+         openrustygb set-hyperx-microphone-v2 --confirm-reversible-write <108-RRGGBB-colors>\n  \
+         openrustygb save-hyperx-microphone-v2 --confirm-persistent-write <108-RRGGBB-colors>\n  \
          openrustygb set-hyte-keeb-tkl --confirm-reversible-write <98-key-RRGGBB-colors> <63-underglow-RRGGBB-colors>\n  \
          openrustygb set-intel-arc-a770-le --confirm-reversible-write <91-RRGGBB-colors>\n  \
          openrustygb set-instant-mouse --confirm-reversible-write \
@@ -1800,10 +11534,63 @@ fn print_usage() {
          <off|direct|fade> <LED-A-RRGGBB> <LED-B-RRGGBB> <speed>\n  \
          openrustygb set-tecknet-m008 --confirm-reversible-write \
          <direct|off|breathing> RRGGBB <speed>\n  \
+         openrustygb set-srgbmods-pico --confirm-reversible-write <1|2> <RRGGBB...>\n  \
+         openrustygb set-srgbmods-v1-direct --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-srgbmods-v1-mode --confirm-persistent-write \
+         <rainbow-wave|breathing-random|breathing|static> RRGGBB <brightness-0-255> <speed-10-255; ignored for static>\n  \
          openrustygb set-n5312-mode --confirm-reversible-write \
          <direct|breathing|single-breath|off> RRGGBB <brightness> <speed>\n  \
          openrustygb set-faustus-mode --confirm-reversible-write \
          <static|breathing|color-cycle|strobe> RRGGBB"
+    );
+}
+
+fn print_e131_usage() {
+    eprintln!(
+        "  openrustygb probe-e131 <multicast|host> <start-universe> <start-channel> <universe-size> <led-count>\n  \
+         openrustygb set-e131 --confirm-reversible-write <multicast|host> <start-universe> <start-channel> <universe-size> <RRGGBB...>"
+    );
+}
+
+fn print_ddp_usage() {
+    eprintln!(
+        "  openrustygb probe-ddp <host> <port> <led-count>\n  \
+         openrustygb set-ddp --confirm-reversible-write <host> <port> <brightness-0-100> <RRGGBB...>"
+    );
+}
+
+fn print_nanoleaf_usage() {
+    eprintln!(
+        "  openrustygb probe-nanoleaf <address> <port> <auth-token>\n  \
+         openrustygb set-nanoleaf-direct --confirm-reversible-write \
+         <address> <port> <auth-token> <RRGGBB...>\n  \
+         openrustygb set-nanoleaf-effect --confirm-reversible-write \
+         <address> <port> <auth-token> <effect-name> <brightness-0-100>"
+    );
+}
+
+fn print_lifx_usage() {
+    eprintln!(
+        "  openrustygb probe-lifx <ip-or-hostname> <name> <single|multizone|extended>\n  \
+         openrustygb set-lifx --confirm-reversible-write <ip-or-hostname> \
+         <single|multizone|extended> <RRGGBB...>"
+    );
+}
+
+fn print_philips_wiz_usage() {
+    eprintln!(
+        "  openrustygb probe-philips-wiz <ip> <cool-0|1> <warm-0|1> <Average|Minimum|None>\n  \
+         openrustygb set-philips-wiz-direct --confirm-reversible-write \
+         <ip> <cool-0|1> <warm-0|1> <Average|Minimum|None> RRGGBB <brightness-10-100>\n  \
+         openrustygb set-philips-wiz-scene --confirm-reversible-write \
+         <ip> <scene-1-32> <brightness-10-100>"
+    );
+}
+
+fn print_dygma_raise_usage() {
+    eprintln!(
+        "  openrustygb probe-dygma-raise\n  \
+         openrustygb set-dygma-raise --confirm-reversible-write <132-RRGGBB-colors>"
     );
 }
 
@@ -1880,6 +11667,27 @@ fn print_msi_laptop_usage() {
     );
 }
 
+fn print_msi_vigor_usage() {
+    eprintln!(
+        "  openrustygb probe-msi-vigor-gk30\n  \
+         openrustygb set-msi-vigor-gk30-mode --confirm-persistent-write \
+         <off|static|breathing|rainbow|meteor|ripple|dimming> \
+         <brightness-0-or-1-3> <speed-0-or-1-3> <left|right> <none|random|RRGGBB>\n  \
+         openrustygb set-msi-vigor-gk30-custom --confirm-persistent-write \
+         <brightness-1-3> <6-RRGGBB-colors>"
+    );
+}
+
+fn print_zet_usage() {
+    eprintln!(
+        "  openrustygb probe-zet-keyboard\n  \
+         openrustygb set-zet-custom --confirm-persistent-write <brightness-0-4> <104-RRGGBB-colors>\n  \
+         openrustygb set-zet-mode --confirm-persistent-write \
+         <off|static|breathing|reactive|reactive-raindrop|reactive-ripple|reactive-laser|waves|rain|spectrum-cycle|rainbow-wave|rainbow-wave-center|rainbow-wave-cross|vortex|traffic|gradient> \
+         <brightness-0-4> <speed-0-4> <none|random|RRGGBB>"
+    );
+}
+
 fn print_omen_usage() {
     eprintln!(
         "  openrustygb probe-hp-omen-30l\n  \
@@ -1911,6 +11719,270 @@ fn print_aoc_keyboard_usage() {
          <static|spectrum-cycle|breathing|react|ripple|radar|fireworks|flashing|wave|rainbow-wave|concentric-circles|w-wave> \
          <brightness-0-3> <speed-0-or-1-3> <left|right> <random|RRGGBB>"
     );
+}
+
+fn print_elgato_key_light_usage() {
+    eprintln!(
+        "  openrustygb probe-elgato-key-light <ip-or-hostname>\n  \
+         openrustygb set-elgato-key-light --confirm-reversible-write <ip-or-hostname> RRGGBB"
+    );
+}
+
+fn print_espurna_usage() {
+    eprintln!(
+        "  openrustygb probe-espurna <host> <port> <api-key>\n  \
+         openrustygb set-espurna --confirm-reversible-write <host> <port> <api-key> RRGGBB"
+    );
+}
+
+fn print_hyperx_mouse_usage() {
+    eprintln!(
+        "  openrustygb probe-hyperx-mouse\n  \
+         openrustygb set-hyperx-mouse-direct --confirm-reversible-write <RRGGBB...>\n  \
+         openrustygb set-hyperx-dart --confirm-reversible-write \
+         <direct|breathing|spectrum-cycle|reactive> <brightness-0-100> <speed-0-100> \
+         <SCROLL-RRGGBB> <LOGO-RRGGBB>\n  \
+         openrustygb save-hyperx-dart --confirm-persistent-write"
+    );
+}
+
+fn print_elgato_light_strip_usage() {
+    eprintln!(
+        "  openrustygb probe-elgato-light-strip <ip-or-hostname>\n  \
+         openrustygb set-elgato-light-strip --confirm-reversible-write \
+         <ip-or-hostname> RRGGBB <brightness-0-100>"
+    );
+}
+
+fn print_kasa_usage() {
+    eprintln!(
+        "  openrustygb probe-kasa-smart <ip-or-hostname> <name>\n  \
+         openrustygb set-kasa-smart --confirm-reversible-write \
+         <ip-or-hostname> <name> <direct RRGGBB|off|rainbow>"
+    );
+}
+
+fn print_govee_usage() {
+    eprintln!(
+        "  openrustygb probe-govee <ip-or-hostname>\n  \
+         openrustygb set-govee-static --confirm-reversible-write <ip-or-hostname> RRGGBB\n  \
+         openrustygb set-govee-direct --confirm-reversible-write <ip-or-hostname> <RRGGBB...>"
+    );
+}
+
+fn print_skydimo_serial_usage() {
+    eprintln!(
+        "  openrustygb probe-skydimo-serial\n  \
+         openrustygb set-skydimo-serial --confirm-reversible-write \
+         <LED-count> <RRGGBB...>"
+    );
+}
+
+fn print_fan_bus_usage() {
+    eprintln!(
+        "  openrustygb probe-fanbus <PORT>\n  \
+         openrustygb set-fanbus --confirm-reversible-write \
+         <PORT> <address-3-254> <4-RRGGBB-colors>"
+    );
+}
+
+fn print_oks_usage() {
+    eprintln!(
+        "  openrustygb probe-oks-keyboard\n  \
+         openrustygb set-oks-direct --confirm-reversible-write <102-or-126-RRGGBB-colors>\n  \
+         openrustygb set-oks-mode --confirm-reversible-write \
+         <direct|user1|user2|user3|user4|user5> <brightness-0-5> <speed-0-6> <left|right>"
+    );
+}
+
+fn print_nollie_usage() {
+    eprintln!(
+        "  openrustygb probe-nollie\n  \
+         openrustygb set-nollie-zone --confirm-reversible-write \
+         <zone-0-based> <RRGGBB...>\n  \
+         openrustygb set-nollie-zone-size --confirm-reversible-write \
+         <zone-0-based> <LED-count>"
+    );
+}
+
+fn print_trust_usage() {
+    eprintln!(
+        "  openrustygb probe-trust\n  \
+         openrustygb set-trust-gxt114 --confirm-persistent-write \
+         <static|breathing|blink> RRGGBB <brightness-18-162> <speed-18-98>\n  \
+         openrustygb set-trust-gxt180 --confirm-persistent-write \
+         <static|breathing|color-shift|off> RRGGBB <brightness-0-5> <speed-0-10>"
+    );
+}
+
+fn print_lenovo_usage() {
+    eprintln!(
+        "  openrustygb probe-lenovo-motherboard\n  \
+         openrustygb set-lenovo-motherboard-mode --confirm-persistent-write \
+         <static|sparkle|breathing|wave|specter|rainbow-wave|random> \
+         <brightness-1-4> <speed-1-4> <CPU-RRGGBB> <rear-RRGGBB>"
+    );
+}
+
+fn print_sony_usage() {
+    eprintln!(
+        "  openrustygb probe-sony-gamepad\n  \
+         openrustygb set-sony-ds4-color --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-sony-dualsense --confirm-reversible-write \
+         <direct|mic-off|mic-pulse> <brightness-0-2> \
+         <LIGHTBAR-RRGGBB> <PLAYER1-RRGGBB> <PLAYER2-RRGGBB> <PLAYER3-RRGGBB> \
+         <PLAYER4-RRGGBB> <PLAYER5-RRGGBB>"
+    );
+}
+
+fn print_arctic_usage() {
+    eprintln!(
+        "  openrustygb probe-arctic-rgb\n  \
+         openrustygb set-arctic-rgb --confirm-reversible-write \
+         <CHANNEL0-RRGGBB> <CHANNEL1-RRGGBB> <CHANNEL2-RRGGBB> <CHANNEL3-RRGGBB>"
+    );
+}
+
+fn print_blinkytape_usage() {
+    eprintln!(
+        "  openrustygb probe-blinkytape\n  \
+         openrustygb set-blinkytape --confirm-reversible-write <PORT> <0-to-512-RRGGBB-colors>"
+    );
+}
+
+fn print_hyte_nexus_usage() {
+    eprintln!(
+        "  openrustygb probe-hyte-nexus\n  openrustygb set-hyte-nexus --confirm-reversible-write <PORT> <q60|np50> <CHANNEL> <RRGGBB...>"
+    );
+}
+
+fn print_hue_plus_usage() {
+    eprintln!(
+        "  openrustygb probe-nzxt-hue-plus\n  \
+         openrustygb set-nzxt-hue-plus-direct --confirm-reversible-write <PORT> <channel-0|1> <0-to-40-RRGGBB-colors>\n  \
+         openrustygb set-nzxt-hue-plus-effect --confirm-reversible-write <PORT> <channel-0|1> \
+         <fading|rainbow-wave|marquee|cover-marquee|alternating|pulsing|breathing|alert|candlelight|wings|wave> \
+         <speed-0-4> <left|right> <0-to-40-RRGGBB-colors>"
+    );
+}
+
+fn print_kraken_usage() {
+    eprintln!(
+        "  openrustygb probe-nzxt-kraken\n  \
+         openrustygb set-nzxt-kraken-direct --confirm-reversible-write <x2|m2> <9-RRGGBB-colors>\n  \
+         openrustygb set-nzxt-kraken-effect --confirm-reversible-write <x2|m2> <sync|logo|ring> \
+         <mode-byte-decimal> <speed-0-4> <left|right> <sequence-0-7> <0-to-9-RRGGBB-colors>"
+    );
+}
+
+fn print_zalman_usage() {
+    eprintln!(
+        "  openrustygb probe-zalman-z-sync\n  \
+         openrustygb set-zalman-z-sync-direct --confirm-reversible-write \
+         <channel-0-7> <0-to-40-RRGGBB-colors>\n  \
+         openrustygb set-zalman-z-sync-effect --confirm-reversible-write \
+         <channel-0-7> <led-count-0-40> <mode-0-10> <speed-0-2> <left|right> \
+         <random|fixed> <0-to-3-RRGGBB-colors>"
+    );
+}
+
+fn probe_trust() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let matches: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_trust(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if matches.is_empty() {
+        println!("No exact Trust GXT 114 or GXT 180 lighting endpoint found.");
+    } else {
+        for (endpoint, model) in matches {
+            match model {
+                TrustModel::Gxt114 => {
+                    let mut output = HidOutput::<TRUST_GXT114_REPORT_LEN>::open_exact(
+                        endpoint,
+                        TRUST_GXT114_MATCH,
+                    )?;
+                    if Gxt114Probe::apply(&mut output)? {
+                        println!(
+                            "Found live Trust GXT 114 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                            endpoint.vendor_id,
+                            endpoint.product_id,
+                            endpoint.interface_number,
+                            endpoint.usage_page,
+                            endpoint.usage
+                        );
+                    } else {
+                        println!(
+                            "Trust GXT 114 endpoint did not answer the native feature-report liveness test."
+                        );
+                    }
+                }
+                TrustModel::Gxt180 => println!(
+                    "Found Trust GXT 180 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                    endpoint.vendor_id,
+                    endpoint.product_id,
+                    endpoint.interface_number,
+                    endpoint.usage_page,
+                    endpoint.usage
+                ),
+            }
+        }
+    }
+    println!(
+        "Probe completed with enumeration and, for GXT 114 only, one read-only feature-report check; no report was written."
+    );
+    Ok(())
+}
+
+fn set_trust_gxt114(
+    mode: Gxt114Mode,
+    color: Rgb8,
+    brightness: u8,
+    speed: u8,
+) -> Result<(), Box<dyn Error>> {
+    let transaction = Gxt114Transaction::new(mode, color, brightness, speed)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| TRUST_GXT114_MATCH.matches(endpoint));
+    let endpoint = exact
+        .next()
+        .ok_or("exact Trust GXT 114 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Trust GXT 114 endpoint found; refusing to choose".into());
+    }
+    let mut output =
+        HidOutput::<TRUST_GXT114_REPORT_LEN>::open_exact(&endpoint, TRUST_GXT114_MATCH)?;
+    if !Gxt114Probe::apply(&mut output)? {
+        return Err("Trust GXT 114 endpoint failed the native liveness test".into());
+    }
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent Trust GXT 114 hardware-mode transaction.");
+    Ok(())
+}
+
+fn set_trust_gxt180(
+    mode: Gxt180Mode,
+    color: Rgb8,
+    brightness: u8,
+    speed: u8,
+) -> Result<(), Box<dyn Error>> {
+    let transaction = Gxt180Transaction::new(mode, color, brightness, speed)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| TRUST_GXT180_MATCH.matches(endpoint));
+    let endpoint = exact
+        .next()
+        .ok_or("exact Trust GXT 180 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Trust GXT 180 endpoint found; refusing to choose".into());
+    }
+    let mut output =
+        HidOutput::<TRUST_GXT180_REPORT_LEN>::open_exact(&endpoint, TRUST_GXT180_MATCH)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent Trust GXT 180 hardware-mode transaction.");
+    Ok(())
 }
 
 fn probe_msi() -> Result<(), Box<dyn Error>> {
@@ -2365,6 +12437,122 @@ fn probe_lexip() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn probe_elgato_key_light(ip: &str) {
+    let device = ElgatoKeyLightDevice::new(ip);
+    println!(
+        "Configured Elgato KeyLight target: {} (settings key {}).",
+        device.location(),
+        ELGATO_KEY_LIGHT_SETTINGS_KEY
+    );
+    println!("Probe completed without opening a socket or writing data.");
+}
+
+fn set_elgato_key_light(ip: &str, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let device = ElgatoKeyLightDevice::new(ip);
+    let mut stream = connect_tcp((device.ip.as_str(), ELGATO_KEY_LIGHT_PORT))?;
+    KeyLightUpdate::from_rgb(color).apply(&mut stream)?;
+    println!("Applied one reversible Elgato KeyLight static-color transaction.");
+    Ok(())
+}
+
+fn probe_espurna(host: &str, port: &str, api_key: &str) -> Result<(), Box<dyn Error>> {
+    let device = EspurnaDevice::new(host, port, api_key)?;
+    println!(
+        "Configured Espurna target: {} (settings key {}).",
+        device.location(),
+        ESPURNA_SETTINGS_KEY
+    );
+    println!("Probe completed without opening a socket or writing data.");
+    Ok(())
+}
+
+fn set_espurna(host: &str, port: &str, api_key: &str, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let device = EspurnaDevice::new(host, port, api_key)?;
+    let mut stream = connect_tcp(device.socket_target())?;
+    EspurnaColorUpdate(color).apply(&mut stream, &device)?;
+    println!("Applied one guarded reversible Espurna direct-color transaction.");
+    Ok(())
+}
+
+fn probe_elgato_light_strip(ip: &str) {
+    let device = ElgatoLightStripDevice::new(ip);
+    println!(
+        "Configured Elgato Light Strip target: {} (settings key {}).",
+        device.location(),
+        ELGATO_LIGHT_STRIP_SETTINGS_KEY
+    );
+    println!("Probe completed without opening a socket or writing data.");
+}
+
+fn set_elgato_light_strip(ip: &str, color: Rgb8, brightness: u8) -> Result<(), Box<dyn Error>> {
+    if brightness > 100 {
+        return Err("Elgato Light Strip brightness must be in 0..=100".into());
+    }
+    let device = ElgatoLightStripDevice::new(ip);
+    let update = LightStripUpdate::from_rgb(color, brightness);
+    std::thread::sleep(Duration::from_millis(ELGATO_LIGHT_STRIP_UPDATE_DELAY_MS));
+    let mut stream = connect_tcp((device.ip.as_str(), ELGATO_LIGHT_STRIP_PORT))?;
+    update.apply(&mut stream)?;
+    println!("Applied one reversible Elgato Light Strip direct-color transaction.");
+    Ok(())
+}
+
+fn probe_kasa(ip: &str, name: &str) {
+    let device = KasaDevice::new(ip, name);
+    println!(
+        "Configured Kasa Smart target: {} ({}, settings key {}).",
+        device.location(),
+        device.name,
+        KASA_SETTINGS_KEY
+    );
+    println!("Probe completed without opening a socket or writing network data.");
+}
+
+fn kasa_exchange(ip: &str, command: &KasaCommand) -> Result<String, Box<dyn Error>> {
+    let mut last_error = None;
+    for _ in 0..KASA_MAX_CONNECTION_ATTEMPTS {
+        match connect_tcp((ip, KASA_PORT)) {
+            Ok(mut stream) => return Ok(command.exchange(&mut stream)?),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error
+        .map_or_else(
+            || "Kasa connection failed".into(),
+            |error| error.to_string(),
+        )
+        .into())
+}
+
+fn set_kasa_smart(
+    ip: &str,
+    name: &str,
+    mode: &str,
+    color: Option<Rgb8>,
+) -> Result<(), Box<dyn Error>> {
+    let device = KasaDevice::new(ip, name);
+    let response = kasa_exchange(&device.ip, &KasaCommand::system_info())?;
+    let info = KasaSystemInfo::parse(&response)?;
+    let command = match mode {
+        "direct" => KasaCommand::direct(
+            info.kasa_type,
+            color.ok_or("Kasa Direct mode requires one RRGGBB color")?,
+        ),
+        "off" if color.is_none() => KasaCommand::off(info.kasa_type),
+        "rainbow" if color.is_none() && info.kasa_type == KasaType::Kl420 => KasaCommand::rainbow(),
+        "rainbow" => return Err("Kasa Rainbow mode is supported only on KL420 devices".into()),
+        "off" => return Err("Kasa Off mode does not accept a color".into()),
+        _ => return Err("Kasa mode must be direct, off, or rainbow".into()),
+    };
+    let _response = kasa_exchange(&device.ip, &command)?;
+    println!(
+        "Applied one guarded reversible Kasa Smart {mode} transaction to {} ({}).",
+        device.name,
+        info.version()
+    );
+    Ok(())
+}
+
 fn probe_faustus() {
     let base = Path::new(FAUSTUS_BASE_PATH);
     if detect_faustus(base) {
@@ -2382,6 +12570,89 @@ fn set_faustus_mode(mode: FaustusMode, color: Rgb8) -> Result<(), Box<dyn Error>
     }
     FaustusUpdate { mode, color }.apply(base)?;
     println!("Applied one reversible Faustus keyboard mode transaction.");
+    Ok(())
+}
+
+fn probe_govee(ip: &str) {
+    let device = GoveeDevice::new(ip);
+    println!(
+        "Configured Govee target: {} (settings key {}, UDP port {}).",
+        device.location(),
+        GOVEE_SETTINGS_KEY,
+        GOVEE_DEVICE_PORT
+    );
+    println!("Probe completed without opening a socket or writing network data.");
+}
+
+fn set_govee_static(ip: &str, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let device = GoveeDevice::new(ip);
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.send_to(
+        &govee_static_color_packet(color),
+        (device.ip.as_str(), GOVEE_DEVICE_PORT),
+    )?;
+    println!("Applied one guarded reversible Govee static-color transaction.");
+    Ok(())
+}
+
+fn set_govee_direct(ip: &str, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let device = GoveeDevice::new(ip);
+    let frame = govee_direct_packet(colors)?;
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.send_to(
+        &govee_razer_enable_packet(),
+        (device.ip.as_str(), GOVEE_DEVICE_PORT),
+    )?;
+    socket.send_to(&frame, (device.ip.as_str(), GOVEE_DEVICE_PORT))?;
+    println!("Applied one guarded reversible Govee per-LED direct transaction.");
+    Ok(())
+}
+
+fn linux_led_path(value: &str) -> String {
+    if value == "-" {
+        String::new()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn linux_led_device(
+    name: &str,
+    red_path: &str,
+    green_path: &str,
+    blue_path: &str,
+    rgb_path: &str,
+) -> LinuxLedDevice {
+    LinuxLedDevice::new(
+        name,
+        linux_led_path(red_path),
+        linux_led_path(green_path),
+        linux_led_path(blue_path),
+        linux_led_path(rgb_path),
+    )
+}
+
+fn probe_linux_led(name: &str, red_path: &str, green_path: &str, blue_path: &str, rgb_path: &str) {
+    let device = linux_led_device(name, red_path, green_path, blue_path, rgb_path);
+    println!(
+        "Configured Linux LED target: {} (settings key {}).",
+        device.location(),
+        LINUX_LED_SETTINGS_KEY
+    );
+    println!("Probe completed without opening a sysfs attribute or writing a value.");
+}
+
+fn set_linux_led(
+    name: &str,
+    red_path: &str,
+    green_path: &str,
+    blue_path: &str,
+    rgb_path: &str,
+    color: Rgb8,
+) -> Result<(), Box<dyn Error>> {
+    let device = linux_led_device(name, red_path, green_path, blue_path, rgb_path);
+    device.apply(color)?;
+    println!("Applied one reversible Linux sysfs LED Direct color transaction.");
     Ok(())
 }
 
@@ -2433,35 +12704,101 @@ fn probe() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn set_color(color: Rgb8) -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let mut exact = endpoints.into_iter().filter(matches);
+#[derive(Clone, Copy)]
+enum Haste2Mode {
+    Once,
+    Preview,
+}
+
+fn unique_haste2<'a>(
+    endpoints: &'a [HidEndpointInfo],
+    listed: Option<&HidEndpointInfo>,
+) -> Result<&'a HidEndpointInfo, &'static str> {
+    let mut exact = endpoints.iter().filter(|endpoint| matches(endpoint));
     let endpoint = exact
         .next()
         .ok_or("exact Haste 2 lighting endpoint not found")?;
     if exact.next().is_some() {
-        return Err(
-            "more than one exact Haste 2 lighting endpoint found; refusing to choose".into(),
-        );
+        return Err("more than one exact Haste 2 lighting endpoint found; refusing to choose");
     }
+    if listed.is_some_and(|previous| previous != endpoint) {
+        return Err("The Haste 2 changed. Refresh the device list before previewing.");
+    }
+    Ok(endpoint)
+}
 
-    let output = HidOutput::<OUTPUT_REPORT_LEN>::open_exact(&endpoint, MATCH)?;
+fn set_haste2_color(color: Rgb8, mode: Haste2Mode) -> Result<(), Box<dyn Error>> {
+    let frames = write_haste2(color, mode, None)?;
+    println!("Sent {frames} Haste 2 color frame(s). Visible wheel color is unverified.");
+    Ok(())
+}
+
+fn write_haste2(
+    color: Rgb8,
+    mode: Haste2Mode,
+    listed: Option<&HidEndpointInfo>,
+) -> Result<u32, Box<dyn Error>> {
+    write_lighting(Lighting::solid([color.r, color.g, color.b]), mode, listed)
+}
+
+fn write_lighting(
+    light: Lighting,
+    mode: Haste2Mode,
+    listed: Option<&HidEndpointInfo>,
+) -> Result<u32, Box<dyn Error>> {
+    if !light.is_valid() {
+        return Err("Invalid lighting parameters.".into());
+    }
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_haste2(&endpoints, listed)?;
+    let output = HidOutput::<OUTPUT_REPORT_LEN>::open_exact(endpoint, MATCH)?;
     let target = ControllerRef {
         id: ControllerId::new(NonZeroU64::new(1).expect("one is non-zero")),
         incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
     };
     let actor = ControllerActor::start(target, Haste2Backend { output }, 4)?;
-    let outcome = actor.submit_whole_color(target, color)?.wait()?;
-    actor.shutdown()?;
-    match outcome {
-        CommandOutcome::Applied { .. } => {}
-        CommandOutcome::Failed { error, .. } => return Err(error.into()),
-        CommandOutcome::Superseded { .. } => {
-            return Err("one-shot color command was unexpectedly superseded".into());
+    let start = Instant::now();
+    let sent = send_haste2_frames(mode, || {
+        let [r, g, b] =
+            light.sample(u64::try_from(start.elapsed().as_millis()).unwrap_or_default());
+        let color = Rgb8::new(r, g, b);
+        match actor.submit_whole_color(target, color)?.wait()? {
+            CommandOutcome::Applied { .. } => Ok(()),
+            CommandOutcome::Failed { error, .. } => Err(error.into()),
+            CommandOutcome::Superseded { .. } => {
+                Err("Haste 2 frame was unexpectedly superseded".into())
+            }
         }
+    });
+    actor.shutdown()?;
+    sent
+}
+
+fn send_haste2_frames(
+    mode: Haste2Mode,
+    mut send: impl FnMut() -> Result<(), Box<dyn Error>>,
+) -> Result<u32, Box<dyn Error>> {
+    const PERIOD: Duration = Duration::from_millis(40);
+    const MAX_FRAMES: u32 = 75;
+
+    if matches!(mode, Haste2Mode::Once) {
+        send()?;
+        return Ok(1);
     }
-    println!("Applied one reversible scroll-wheel color transaction.");
-    Ok(())
+    // Never queue a backlog or catch up with a burst after a delayed frame.
+    let deadline = Instant::now() + PERIOD * MAX_FRAMES;
+    let mut count = 0;
+    while count < MAX_FRAMES {
+        let start = Instant::now();
+        if start >= deadline {
+            break;
+        }
+        send()?;
+        count += 1;
+        let next = (start + PERIOD).min(deadline);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    Ok(count)
 }
 
 fn set_dream_color(color: Rgb8) -> Result<(), Box<dyn Error>> {
@@ -2756,6 +13093,585 @@ fn set_msi_colors(colors: [Rgb8; 4]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn probe_msi_vigor() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_vigor(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact MSI Vigor GK30 lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found MSI Vigor GK30 endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn print_msi_keyboard_usage() {
+    println!(
+        "  openrustygb probe-msi-keyboard\n  \
+         openrustygb set-msi-keyboard-64 --confirm-persistent-write <off|static|breathing|flashing|double-flashing|spectrum-cycle|smooth-spectrum-cycle> <speed-0-2> <brightness-1-10> <RRGGBB...>\n  \
+         openrustygb set-msi-keyboard-1565 --confirm-persistent-write <off|static|breathing|color-cycle|wave> <device|1|2|3|4> <speed-0-100> <brightness-0-100> <rtl|ltr> <RRGGBB...>"
+    );
+}
+
+fn probe_msi_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_msi_keyboard(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported MSI keyboard lighting endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found MSI keyboard {:?}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_msi_optix() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_msi_optix(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact MSI Optix lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found MSI Optix endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn parse_msi_optix_mode(value: &str) -> Result<OptixMode, Box<dyn Error>> {
+    match value {
+        "off" => Ok(OptixMode::Off),
+        "static" => Ok(OptixMode::Static),
+        "breathing" => Ok(OptixMode::Breathing),
+        "flashing" => Ok(OptixMode::Flashing),
+        "double-flashing" => Ok(OptixMode::DoubleFlashing),
+        "lightning" => Ok(OptixMode::Lightning),
+        "meteor" => Ok(OptixMode::Meteor),
+        "stack" => Ok(OptixMode::Stack),
+        "rainbow" => Ok(OptixMode::Rainbow),
+        "planetary" => Ok(OptixMode::Planetary),
+        "double-meteor" => Ok(OptixMode::DoubleMeteor),
+        "energy" => Ok(OptixMode::Energy),
+        "blink" => Ok(OptixMode::Blink),
+        "clock" => Ok(OptixMode::Clock),
+        "color-pulse" => Ok(OptixMode::ColorPulse),
+        "color-shift" => Ok(OptixMode::ColorShift),
+        "color-wave" => Ok(OptixMode::ColorWave),
+        "marquee" => Ok(OptixMode::Marquee),
+        "rainbow-wave" => Ok(OptixMode::RainbowWave),
+        "visor" => Ok(OptixMode::Visor),
+        _ => Err(format!("unknown MSI Optix mode {value}").into()),
+    }
+}
+
+fn set_msi_optix(transaction: &MsiOptixTransaction) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_msi_optix);
+    let endpoint = exact
+        .next()
+        .ok_or("exact MSI Optix lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one MSI Optix endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<MSI_OPTIX_REPORT_LEN>::open_matching(&endpoint, MSI_OPTIX_MATCH)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one explicitly confirmed reversible MSI Optix transaction.");
+    Ok(())
+}
+
+fn dispatch_msi_optix_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-msi-optix-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            let transaction =
+                MsiOptixTransaction::direct(parse_u8_decimal(brightness, "brightness")?, &colors)?;
+            set_msi_optix(&transaction)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-msi-optix-mode" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            let transaction = MsiOptixTransaction::new(
+                parse_msi_optix_mode(mode)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                &colors,
+            )?;
+            set_msi_optix(&transaction)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn parse_mystic_mode(value: &str) -> Result<MysticMode, Box<dyn Error>> {
+    match value {
+        "off" => Ok(MysticMode::Off),
+        "static" => Ok(MysticMode::Static),
+        "breathing" => Ok(MysticMode::Breathing),
+        "flashing" => Ok(MysticMode::Flashing),
+        "double-flashing" => Ok(MysticMode::DoubleFlashing),
+        "spectrum-cycle" => Ok(MysticMode::SpectrumCycle),
+        "smooth-spectrum-cycle" => Ok(MysticMode::SmoothSpectrumCycle),
+        _ => Err(format!("unknown MSI Mystic Light mode {value}").into()),
+    }
+}
+
+fn parse_ms1565_mode(value: &str) -> Result<Ms1565Mode, Box<dyn Error>> {
+    match value {
+        "off" => Ok(Ms1565Mode::Off),
+        "static" => Ok(Ms1565Mode::Static),
+        "breathing" => Ok(Ms1565Mode::Breathing),
+        "color-cycle" => Ok(Ms1565Mode::ColorCycle),
+        "wave" => Ok(Ms1565Mode::Wave),
+        _ => Err(format!("unknown MSI MS-1565 mode {value}").into()),
+    }
+}
+
+fn parse_ms1565_zone(value: &str) -> Result<Ms1565Zone, Box<dyn Error>> {
+    match value {
+        "1" => Ok(Ms1565Zone::Zone1),
+        "2" => Ok(Ms1565Zone::Zone2),
+        "3" => Ok(Ms1565Zone::Zone3),
+        "4" => Ok(Ms1565Zone::Zone4),
+        "device" => Ok(Ms1565Zone::Device),
+        _ => Err("MSI MS-1565 zone must be device or 1..4".into()),
+    }
+}
+
+fn set_msi_mystic(transaction: &MysticTransaction) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(|endpoint| {
+        MYSTIC_MATCHES
+            .iter()
+            .any(|matcher| matcher.matches(endpoint))
+    });
+    let endpoint = exact
+        .next()
+        .ok_or("supported MSI Mystic Light endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one MSI Mystic Light endpoint found; refusing to choose".into());
+    }
+    let matcher = MYSTIC_MATCHES
+        .iter()
+        .copied()
+        .find(|matcher| matcher.matches(&endpoint))
+        .ok_or("MSI Mystic Light endpoint changed")?;
+    let mut output = HidOutput::<MSI_KEYBOARD_REPORT_LEN>::open_matching(&endpoint, matcher)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent MSI Mystic Light keyboard transaction.");
+    Ok(())
+}
+
+fn set_msi_ms1565(transaction: &Ms1565Transaction) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| MS1565_MATCH.matches(endpoint));
+    let endpoint = exact.next().ok_or("MSI MS-1565 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one MSI MS-1565 endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<MSI_KEYBOARD_REPORT_LEN>::open_matching(&endpoint, MS1565_MATCH)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent MSI MS-1565 keyboard transaction.");
+    Ok(())
+}
+
+fn dispatch_msi_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, speed, brightness, colors @ ..]
+            if command == "set-msi-keyboard-64" && confirmation == "--confirm-persistent-write" =>
+        {
+            set_msi_mystic(&MysticTransaction::new(
+                parse_mystic_mode(mode)?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_u8_decimal(brightness, "brightness")?,
+                &parse_rgb_colors(colors)?,
+            )?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            zone,
+            speed,
+            brightness,
+            direction,
+            colors @ ..,
+        ] if command == "set-msi-keyboard-1565" && confirmation == "--confirm-persistent-write" => {
+            let direction = match direction.as_str() {
+                "rtl" => MsiKeyboardWaveDirection::RightToLeft,
+                "ltr" => MsiKeyboardWaveDirection::LeftToRight,
+                _ => return Err("MSI MS-1565 direction must be rtl or ltr".into()),
+            };
+            set_msi_ms1565(&Ms1565Transaction::new(
+                parse_ms1565_mode(mode)?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_u8_decimal(brightness, "brightness")?,
+                direction,
+                parse_ms1565_zone(zone)?,
+                &parse_rgb_colors(colors)?,
+            )?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn set_msi_vigor(transaction: &VigorModeTransaction) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_vigor);
+    let endpoint = exact
+        .next()
+        .ok_or("exact MSI Vigor GK30 lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one MSI Vigor GK30 endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<VIGOR_REPORT_LEN>::open_exact(&endpoint, VIGOR_MATCH)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent MSI Vigor GK30 hardware-mode transaction.");
+    Ok(())
+}
+
+fn parse_msi_vigor_mode(value: &str) -> Result<VigorMode, Box<dyn Error>> {
+    match value {
+        "off" => Ok(VigorMode::Off),
+        "static" => Ok(VigorMode::Static),
+        "breathing" => Ok(VigorMode::Breathing),
+        "rainbow" => Ok(VigorMode::Rainbow),
+        "meteor" => Ok(VigorMode::Meteor),
+        "ripple" => Ok(VigorMode::Ripple),
+        "dimming" => Ok(VigorMode::Dimming),
+        _ => Err(format!("unknown MSI Vigor GK30 mode {value}").into()),
+    }
+}
+
+fn parse_msi_vigor_direction(value: &str) -> Result<VigorDirection, Box<dyn Error>> {
+    match value {
+        "left" => Ok(VigorDirection::Left),
+        "right" => Ok(VigorDirection::Right),
+        _ => Err("MSI Vigor GK30 direction must be left or right".into()),
+    }
+}
+
+fn parse_msi_vigor_color(value: &str) -> Result<VigorModeColor, Box<dyn Error>> {
+    match value {
+        "none" => Ok(VigorModeColor::None),
+        "random" => Ok(VigorModeColor::Random),
+        _ => Ok(VigorModeColor::Specific(parse_rgb(value)?)),
+    }
+}
+
+fn dispatch_msi_vigor_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-msi-vigor-gk30-custom"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != VIGOR_LED_COUNT {
+                return Err(format!(
+                    "MSI Vigor GK30 Custom requires {VIGOR_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_msi_vigor(&VigorModeTransaction::new(
+                VigorMode::Custom,
+                &colors,
+                VigorModeColor::None,
+                parse_u8_decimal(brightness, "brightness")?,
+                0,
+                VigorDirection::Left,
+            )?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            color,
+        ] if command == "set-msi-vigor-gk30-mode"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            set_msi_vigor(&VigorModeTransaction::new(
+                parse_msi_vigor_mode(mode)?,
+                &[],
+                parse_msi_vigor_color(color)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_msi_vigor_direction(direction)?,
+            )?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn probe_zet() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_zet(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact ZET Blade Optical lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found ZET Blade Optical endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn find_zet_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_zet);
+    let endpoint = exact
+        .next()
+        .ok_or("exact ZET Blade Optical lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one ZET Blade Optical endpoint found; refusing to choose".into());
+    }
+    Ok(endpoint)
+}
+
+fn set_zet_custom(transaction: &ZetCustomTransaction) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_zet_endpoint()?;
+    let mut output = HidOutput::<ZET_REPORT_LEN>::open_matching(&endpoint, ZET_MATCH)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent ZET Blade Optical Custom transaction.");
+    Ok(())
+}
+
+fn set_zet_effect(transaction: &ZetEffectTransaction) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_zet_endpoint()?;
+    let mut output = HidOutput::<ZET_REPORT_LEN>::open_matching(&endpoint, ZET_MATCH)?;
+    transaction.apply(&mut output)?;
+    println!("Applied one guarded persistent ZET Blade Optical hardware-mode transaction.");
+    Ok(())
+}
+
+fn probe_edifier_halo() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_edifier(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact Edifier Halo PixelBar endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Edifier Halo PixelBar endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn find_edifier_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_edifier);
+    let endpoint = exact
+        .next()
+        .ok_or("exact Edifier Halo PixelBar endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one Edifier Halo PixelBar endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(endpoint)
+}
+
+fn parse_edifier_ambient_mode(value: &str) -> Result<EdifierAmbientMode, Box<dyn Error>> {
+    match value {
+        "breathing" => Ok(EdifierAmbientMode::Breathing),
+        "rainbow" => Ok(EdifierAmbientMode::Rainbow),
+        "static" => Ok(EdifierAmbientMode::Static),
+        "glittering" => Ok(EdifierAmbientMode::GlitteringAndColorful),
+        "light-flow" => Ok(EdifierAmbientMode::LightFlow),
+        "dynamic-shadows" => Ok(EdifierAmbientMode::DynamicShadows),
+        _ => Err(format!("unknown Edifier ambient mode {value}").into()),
+    }
+}
+
+fn dispatch_edifier_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, color, brightness, speed]
+            if command == "set-edifier-ambient" && confirmation == "--confirm-persistent-write" =>
+        {
+            let tx = EdifierAmbientTransaction::new(
+                parse_edifier_ambient_mode(mode)?,
+                parse_rgb(color)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+            )?;
+            let endpoint = find_edifier_endpoint()?;
+            let mut output =
+                HidOutput::<EDIFIER_REPORT_LEN>::open_matching(&endpoint, EDIFIER_MATCH)?;
+            tx.apply(&mut output)?;
+            println!("Applied one guarded persistent Edifier Halo ambient effect transaction.");
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-edifier-screen-color"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let tx = EdifierScreenColorTransaction::new(parse_rgb(color)?)?;
+            let endpoint = find_edifier_endpoint()?;
+            let mut output =
+                HidOutput::<EDIFIER_REPORT_LEN>::open_matching(&endpoint, EDIFIER_MATCH)?;
+            tx.apply(&mut output)?;
+            println!("Applied one guarded reversible Edifier Halo screen-color transaction.");
+            Ok(true)
+        }
+        [command, confirmation, kind, value, color]
+            if command == "set-edifier-screen-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let value = parse_u8_decimal(value, "mode value")?;
+            let mode = match kind.as_str() {
+                "clock" => EdifierScreenMode::Clock(value),
+                "category" => EdifierScreenMode::UiCategory(value),
+                _ => return Err("Edifier screen mode kind must be clock or category".into()),
+            };
+            let tx = mode.transaction(parse_rgb(color)?)?;
+            let endpoint = find_edifier_endpoint()?;
+            let mut output =
+                HidOutput::<EDIFIER_REPORT_LEN>::open_matching(&endpoint, EDIFIER_MATCH)?;
+            tx.apply(&mut output)?;
+            println!("Applied one guarded reversible Edifier Halo screen-mode transaction.");
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+fn parse_zet_mode(value: &str) -> Result<ZetMode, Box<dyn Error>> {
+    match value {
+        "off" => Ok(ZetMode::Off),
+        "static" => Ok(ZetMode::Static),
+        "breathing" => Ok(ZetMode::Breathing),
+        "reactive" => Ok(ZetMode::Reactive),
+        "reactive-raindrop" => Ok(ZetMode::ReactiveRaindrop),
+        "reactive-ripple" => Ok(ZetMode::ReactiveRipple),
+        "reactive-laser" => Ok(ZetMode::ReactiveLaser),
+        "waves" => Ok(ZetMode::Waves),
+        "rain" => Ok(ZetMode::Rain),
+        "spectrum-cycle" => Ok(ZetMode::SpectrumCycle),
+        "rainbow-wave" => Ok(ZetMode::RainbowWave),
+        "rainbow-wave-center" => Ok(ZetMode::RainbowWaveCenter),
+        "rainbow-wave-cross" => Ok(ZetMode::RainbowWaveCross),
+        "vortex" => Ok(ZetMode::Vortex),
+        "traffic" => Ok(ZetMode::Traffic),
+        "gradient" => Ok(ZetMode::Gradient),
+        _ => Err(format!("unknown ZET Blade Optical mode {value}").into()),
+    }
+}
+
+fn parse_zet_color(value: &str) -> Result<ZetModeColor, Box<dyn Error>> {
+    match value {
+        "none" => Ok(ZetModeColor::None),
+        "random" => Ok(ZetModeColor::Random),
+        _ => Ok(ZetModeColor::Specific(parse_rgb(value)?)),
+    }
+}
+
+fn dispatch_zet_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-zet-custom" && confirmation == "--confirm-persistent-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != ZET_LED_COUNT {
+                return Err(format!(
+                    "ZET Blade Optical Custom requires {ZET_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_zet_custom(&ZetCustomTransaction::new(
+                &colors,
+                parse_u8_decimal(brightness, "brightness")?,
+            )?)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, color]
+            if command == "set-zet-mode" && confirmation == "--confirm-persistent-write" =>
+        {
+            set_zet_effect(&ZetEffectTransaction::new(
+                parse_zet_mode(mode)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_zet_color(color)?,
+            )?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn set_nzxt_colors(colors: [Rgb8; 6]) -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let mut exact = endpoints.into_iter().filter(matches_nzxt);
@@ -2785,6 +13701,654 @@ fn set_nzxt_colors(colors: [Rgb8; 6]) -> Result<(), Box<dyn Error>> {
         }
     }
     println!("Applied one reversible NZXT Lift color transaction using firmware {firmware}.");
+    Ok(())
+}
+
+fn parse_jginyue_zone(value: &str) -> Result<JginyueZone, Box<dyn Error>> {
+    match value {
+        "1" => Ok(JginyueZone::Header1),
+        "2" => Ok(JginyueZone::Header2),
+        _ => Err("JGINYUE zone must be 1 or 2".into()),
+    }
+}
+
+fn parse_jginyue_mode(value: &str) -> Result<u8, Box<dyn Error>> {
+    match value {
+        "off" => Ok(JGINYUE_MODE_OFF),
+        "static" => Ok(JGINYUE_MODE_STATIC),
+        "breathing" => Ok(JGINYUE_MODE_BREATHING),
+        "strobe" => Ok(JGINYUE_MODE_STROBE),
+        "cycling" => Ok(JGINYUE_MODE_CYCLING),
+        "random" => Ok(JGINYUE_MODE_RANDOM),
+        "wave" => Ok(JGINYUE_MODE_WAVE),
+        "water" => Ok(JGINYUE_MODE_WATER),
+        _ => Err(format!("unknown JGINYUE mode {value}").into()),
+    }
+}
+
+fn parse_jginyue_direction(value: &str) -> Result<u8, Box<dyn Error>> {
+    match value {
+        "left" => Ok(JGINYUE_DIRECTION_LEFT),
+        "right" => Ok(JGINYUE_DIRECTION_RIGHT),
+        _ => Err("JGINYUE direction must be left or right".into()),
+    }
+}
+
+fn open_jginyue() -> Result<HidOutput<JGINYUE_REPORT_LEN>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_jginyue);
+    let endpoint = exact
+        .next()
+        .ok_or("JGINYUE Internal USB HID endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one JGINYUE Internal USB endpoint found; refusing to choose".into());
+    }
+    Ok(HidOutput::<JGINYUE_REPORT_LEN>::open_matching(
+        &endpoint,
+        jginyue_matcher(),
+    )?)
+}
+
+fn set_jginyue_zone_size(zone: JginyueZone, led_count: usize) -> Result<(), Box<dyn Error>> {
+    let mut output = open_jginyue()?;
+    let firmware = query_jginyue_firmware(&mut output)?;
+    apply_jginyue_zone_size(&mut output, zone, led_count, JginyueZoneConfig::default())?;
+    println!(
+        "Applied one explicitly confirmed reversible JGINYUE header-size update using firmware {}.",
+        if firmware.is_empty() {
+            "<unknown>"
+        } else {
+            &firmware
+        }
+    );
+    Ok(())
+}
+
+fn set_jginyue_direct(zone: JginyueZone, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() > 100 {
+        return Err(format!(
+            "JGINYUE Direct supports at most 100 colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let mut output = open_jginyue()?;
+    let firmware = query_jginyue_firmware(&mut output)?;
+    let config = JginyueZoneConfig {
+        led_count: u8::try_from(colors.len()).expect("validated <= 100"),
+        ..JginyueZoneConfig::default()
+    };
+    apply_jginyue_direct(&mut output, zone, config, colors)?;
+    println!(
+        "Applied one explicitly confirmed reversible JGINYUE Direct update using firmware {}.",
+        if firmware.is_empty() {
+            "<unknown>"
+        } else {
+            &firmware
+        }
+    );
+    Ok(())
+}
+
+fn set_jginyue_mode(
+    mode: u8,
+    color: Rgb8,
+    speed: u8,
+    brightness: u8,
+    direction: u8,
+    led_counts: [u8; 2],
+) -> Result<(), Box<dyn Error>> {
+    if led_counts.iter().any(|count| *count > 100) {
+        return Err("JGINYUE header LED counts must be in 0..=100".into());
+    }
+    let mut output = open_jginyue()?;
+    let firmware = query_jginyue_firmware(&mut output)?;
+    for (zone, led_count) in [JginyueZone::Header1, JginyueZone::Header2]
+        .into_iter()
+        .zip(led_counts)
+    {
+        let config = JginyueZoneConfig {
+            led_count,
+            mode,
+            color,
+            brightness,
+            speed,
+            direction,
+            ..JginyueZoneConfig::default()
+        };
+        apply_jginyue_mode(&mut output, zone, config)?;
+    }
+    println!(
+        "Applied one explicitly confirmed reversible JGINYUE hardware-effect update using firmware {}.",
+        if firmware.is_empty() {
+            "<unknown>"
+        } else {
+            &firmware
+        }
+    );
+    Ok(())
+}
+
+fn parse_jginyue_v2_area(value: &str) -> Result<JginyueV2Area, Box<dyn Error>> {
+    match value {
+        "strip1" => Ok(JginyueV2Area::Strip1),
+        "strip2" => Ok(JginyueV2Area::Strip2),
+        "fan1" => Ok(JginyueV2Area::Fan1),
+        "fan2" => Ok(JginyueV2Area::Fan2),
+        "fan3" => Ok(JginyueV2Area::Fan3),
+        "fan4" => Ok(JginyueV2Area::Fan4),
+        "fan5" => Ok(JginyueV2Area::Fan5),
+        _ => Err(format!("unknown JGINYUE V2 area {value}").into()),
+    }
+}
+
+fn parse_jginyue_v2_mode(value: &str) -> Result<u8, Box<dyn Error>> {
+    match value {
+        "off" => Ok(JGINYUE_V2_MODE_OFF),
+        "static" => Ok(JGINYUE_V2_MODE_STATIC),
+        "breathing" => Ok(JGINYUE_V2_MODE_BREATHING),
+        "cycling" => Ok(JGINYUE_V2_MODE_CYCLING),
+        "random" => Ok(JGINYUE_V2_MODE_RANDOM),
+        "wave" => Ok(JGINYUE_V2_MODE_WAVE),
+        "water" => Ok(JGINYUE_V2_MODE_WATER),
+        "rainbow" => Ok(JGINYUE_V2_MODE_RAINBOW),
+        "multicolor-cycling" => Ok(JGINYUE_V2_MODE_MULTICOLOR_CYCLING),
+        "sunrise" => Ok(JGINYUE_V2_MODE_SUNRISE),
+        "rotate-star" => Ok(JGINYUE_V2_MODE_ROTATE_STAR),
+        "meteor" => Ok(JGINYUE_V2_MODE_METEOR),
+        "cycling-breathing" => Ok(JGINYUE_V2_MODE_CYCLING_BREATHING),
+        "raining" => Ok(JGINYUE_V2_MODE_CYCLING_RAINING),
+        "multicolor-water1" => Ok(JGINYUE_V2_MODE_MULTICOLOR_WATER_1),
+        "multicolor-water2" => Ok(JGINYUE_V2_MODE_MULTICOLOR_WATER_2),
+        _ => Err(format!("unknown JGINYUE V2 mode {value}").into()),
+    }
+}
+
+fn open_jginyue_v2() -> Result<HidOutput<JGINYUE_V2_REPORT_LEN>, Box<dyn Error>> {
+    let system = detect_system_identity();
+    if !jginyue_v2_manufacturer_matches(&system.manufacturer) {
+        return Err(format!(
+            "system manufacturer '{}' does not satisfy the native JGINYUE V2 DMI gate",
+            system.manufacturer
+        )
+        .into());
+    }
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| matches_jginyue_v2(endpoint, &system.manufacturer));
+    let endpoint = exact
+        .next()
+        .ok_or("JGINYUE Internal USB V2 HID endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one JGINYUE Internal USB V2 HID endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(HidOutput::<JGINYUE_V2_REPORT_LEN>::open_matching(
+        &endpoint,
+        jginyue_v2_matcher(),
+    )?)
+}
+
+fn set_jginyue_v2_mode(
+    area: JginyueV2Area,
+    mode: u8,
+    led_count: usize,
+    speed: u8,
+    brightness: u8,
+    direction: u8,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    jginyue_v2_mode_report(area, mode, led_count, colors, speed, brightness, direction)?;
+    let mut hid = open_jginyue_v2()?;
+    let discovery = discover_jginyue_v2(&mut hid)?;
+    let zone = discovery
+        .zones
+        .iter()
+        .find(|zone| zone.area == area)
+        .ok_or("requested JGINYUE V2 area is not present in the MCU status mask")?;
+    if led_count > usize::from(zone.max_leds) {
+        return Err(format!(
+            "requested JGINYUE V2 LED count {led_count} exceeds discovered {} maximum {}",
+            area.name(),
+            zone.max_leds
+        )
+        .into());
+    }
+    apply_jginyue_v2_mode(
+        &mut hid, area, mode, led_count, colors, speed, brightness, direction,
+    )?;
+    println!(
+        "Applied one explicitly confirmed reversible JGINYUE V2 HID hardware-mode update to {}.",
+        area.name()
+    );
+    Ok(())
+}
+
+fn set_jginyue_v2_direct(
+    port_name: &str,
+    area: JginyueV2Area,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    jginyue_v2_direct_frame(area, 100, colors)?;
+    let mut hid = open_jginyue_v2()?;
+    let discovery = discover_jginyue_v2(&mut hid)?;
+    let zone = discovery
+        .zones
+        .iter()
+        .find(|zone| zone.area == area)
+        .ok_or("requested JGINYUE V2 area is not present in the MCU status mask")?;
+    jginyue_v2_direct_frame(area, usize::from(zone.max_leds), colors)?;
+
+    let serial_endpoints = SerialInventory::usb_matching(JGINYUE_V2_VID, JGINYUE_V2_PID)?;
+    let mut exact = serial_endpoints
+        .into_iter()
+        .filter(|endpoint| endpoint.port_name == port_name);
+    let endpoint = exact
+        .next()
+        .ok_or("approved JGINYUE V2 CDC serial endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one JGINYUE V2 CDC endpoint has the requested port name".into());
+    }
+    let mut serial =
+        SerialConnection::open_matching(&endpoint, SerialConfig::new(JGINYUE_V2_BAUD_RATE))?;
+    apply_jginyue_v2_direct(&mut serial, area, usize::from(zone.max_leds), colors)?;
+    println!(
+        "Applied one explicitly confirmed reversible JGINYUE V2 Direct frame to {} via {}.",
+        area.name(),
+        endpoint.port_name
+    );
+    Ok(())
+}
+
+fn parse_asrock_polychrome_model(value: &str) -> Result<AsrockPolychromeModel, Box<dyn Error>> {
+    match value {
+        "motherboard" => Ok(AsrockPolychromeModel::Motherboard),
+        "deskmini" => Ok(AsrockPolychromeModel::DeskMini),
+        _ => Err("ASRock Polychrome model must be motherboard or deskmini".into()),
+    }
+}
+
+fn parse_asrock_polychrome_mode(value: &str) -> Result<u8, Box<dyn Error>> {
+    match value {
+        "off" => Ok(ASROCK_POLY_MODE_OFF),
+        "static" => Ok(ASROCK_POLY_MODE_STATIC),
+        "breathing" => Ok(ASROCK_POLY_MODE_BREATHING),
+        "strobe" => Ok(ASROCK_POLY_MODE_STROBE),
+        "spectrum" => Ok(ASROCK_POLY_MODE_SPECTRUM),
+        "random" => Ok(ASROCK_POLY_MODE_RANDOM),
+        "wave" => Ok(ASROCK_POLY_MODE_WAVE),
+        "spring" => Ok(ASROCK_POLY_MODE_SPRING),
+        "stack" => Ok(ASROCK_POLY_MODE_STACK),
+        "cram" => Ok(ASROCK_POLY_MODE_CRAM),
+        "scan" => Ok(ASROCK_POLY_MODE_SCAN),
+        "neon" => Ok(ASROCK_POLY_MODE_NEON),
+        "water" => Ok(ASROCK_POLY_MODE_WATER),
+        "rainbow" => Ok(ASROCK_POLY_MODE_RAINBOW),
+        _ => Err(format!("unknown ASRock Polychrome mode {value}").into()),
+    }
+}
+
+fn open_asrock_polychrome(
+    model: AsrockPolychromeModel,
+) -> Result<HidOutput<ASROCK_POLY_REPORT_LEN>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_asrock_poly(endpoint) == Some(model));
+    let endpoint = exact
+        .next()
+        .ok_or("requested ASRock Polychrome USB endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one requested ASRock Polychrome endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(HidOutput::<ASROCK_POLY_REPORT_LEN>::open_matching(
+        &endpoint,
+        model.matcher(),
+    )?)
+}
+
+fn set_asrock_polychrome_mode(
+    model: AsrockPolychromeModel,
+    mode: u8,
+    speed: u8,
+    color: Rgb8,
+) -> Result<(), Box<dyn Error>> {
+    // Validate before opening hardware.
+    let dummy = [openrustygb_driver_asrock_polychrome_usb::DeviceInfo {
+        zone_type: 0,
+        num_leds: 1,
+        rg_swap: false,
+        kind: openrustygb_driver_asrock_polychrome_usb::ZoneKind::Fixed,
+    }];
+    asrock_poly_zone_report(&dummy, 0, mode, speed, color, false)?;
+
+    let mut hid = open_asrock_polychrome(model)?;
+    let discovery = discover_asrock_poly(&mut hid, 0)?;
+    let swap = asrock_poly_rg_mask(&discovery.devices);
+    apply_asrock_poly_report(&mut hid, asrock_poly_rg_report(swap))?;
+    for (index, device) in discovery.devices.iter().enumerate() {
+        if device.num_leds == 0 {
+            continue;
+        }
+        apply_asrock_poly_report(
+            &mut hid,
+            asrock_poly_zone_report(&discovery.devices, index, mode, speed, color, false)?,
+        )?;
+    }
+    println!("Applied one explicitly confirmed persistent ASRock Polychrome hardware-mode update.");
+    Ok(())
+}
+
+fn set_asrock_polychrome_zone_size(
+    model: AsrockPolychromeModel,
+    zone_type: u8,
+    led_count: usize,
+) -> Result<(), Box<dyn Error>> {
+    if led_count > 100 || !matches!(zone_type, 2 | 3 | 7) {
+        return Err("ASRock configurable zone must be 2, 3, or 7 with 0..=100 LEDs".into());
+    }
+    let mut hid = open_asrock_polychrome(model)?;
+    let discovery = discover_asrock_poly(&mut hid, 0)?;
+    let report = asrock_poly_zone_size_report(&discovery, zone_type, led_count)?;
+    apply_asrock_poly_report(&mut hid, report)?;
+    println!("Applied one explicitly confirmed persistent ASRock Polychrome zone-size update.");
+    Ok(())
+}
+
+/// Raw zone number and its colors.
+type AsrockZoneColors = (u8, Vec<Rgb8>);
+
+fn parse_asrock_polychrome_direct_specs(
+    specs: &[String],
+) -> Result<Vec<AsrockZoneColors>, Box<dyn Error>> {
+    let mut parsed = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let (zone, colors) = spec
+            .split_once(':')
+            .ok_or("ASRock Direct specs must use ZONE:RRGGBB,RRGGBB...")?;
+        let zone = parse_u8_decimal(zone, "raw zone")?;
+        let colors = if colors.is_empty() {
+            Vec::new()
+        } else {
+            colors
+                .split(',')
+                .map(parse_rgb)
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        parsed.push((zone, colors));
+    }
+    Ok(parsed)
+}
+
+fn set_asrock_polychrome_direct(
+    model: AsrockPolychromeModel,
+    specs: &[AsrockZoneColors],
+) -> Result<(), Box<dyn Error>> {
+    let mut hid = open_asrock_polychrome(model)?;
+    let discovery = discover_asrock_poly(&mut hid, 0)?;
+    let mut zone_colors = Vec::with_capacity(discovery.devices.len());
+    for device in &discovery.devices {
+        let colors = specs
+            .iter()
+            .find(|(zone, _)| *zone == device.zone_type)
+            .map(|(_, colors)| colors.clone())
+            .unwrap_or_default();
+        zone_colors.push(colors);
+    }
+    asrock_poly_direct_reports(&discovery.devices, &zone_colors)?;
+    apply_asrock_poly_report(&mut hid, asrock_poly_rg_report(0))?;
+    for (index, colors) in zone_colors.iter().enumerate() {
+        if colors.is_empty() {
+            continue;
+        }
+        let color = colors[0];
+        apply_asrock_poly_report(
+            &mut hid,
+            asrock_poly_zone_report(
+                &discovery.devices,
+                index,
+                ASROCK_POLY_MODE_DIRECT,
+                ASROCK_POLY_SPEED_DEFAULT,
+                color,
+                false,
+            )?,
+        )?;
+    }
+    apply_asrock_poly_direct(&mut hid, &discovery.devices, &zone_colors)?;
+    println!("Applied one explicitly confirmed persistent ASRock Polychrome Direct transaction.");
+    Ok(())
+}
+
+fn open_castor3() -> Result<HidOutput<CASTOR3_REPORT_LEN>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_castor3);
+    let endpoint = exact.next().ok_or("Gigabyte Castor3 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Gigabyte Castor3 endpoint found; refusing to choose".into());
+    }
+    Ok(HidOutput::<CASTOR3_REPORT_LEN>::open_matching(
+        &endpoint,
+        CASTOR3_MATCH,
+    )?)
+}
+
+fn set_castor3_mode(
+    mode: Castor3Mode,
+    speed: u8,
+    brightness: u8,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let transaction = Castor3Transaction::new(mode, speed, brightness, colors)?;
+    let mut output = open_castor3()?;
+    let firmware = query_castor3_firmware(&mut output)?;
+    transaction.apply(&mut output)?;
+    println!(
+        "Applied one explicitly confirmed reversible Gigabyte Castor3 hardware-effect update using firmware {}.",
+        if firmware.is_empty() {
+            "<unknown>"
+        } else {
+            &firmware
+        }
+    );
+    Ok(())
+}
+
+fn open_realtek_argb() -> Result<HidOutput<4096>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_realtek);
+    let endpoint = exact
+        .next()
+        .ok_or("Realtek RTL9209 ARGB endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Realtek RTL9209 ARGB endpoint found; refusing to choose".into());
+    }
+    Ok(HidOutput::<4096>::open_matching(&endpoint, REALTEK_MATCH)?)
+}
+
+fn set_realtek_argb(
+    group: usize,
+    mode: RealtekMode,
+    settings: RealtekEffectSettings,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    // Reject bad settings before the controller is unlocked.
+    let is_direct = mode == RealtekMode::Direct;
+    let app_control = realtek_app_control(group, is_direct)?;
+    let direct = is_direct
+        .then(|| realtek_direct(group, colors))
+        .transpose()?;
+    if !is_direct {
+        // Validation does not depend on the current group state.
+        RealtekGroupState::from_bytes([0; 96]).effect(mode, colors, settings)?;
+    }
+
+    let mut output = open_realtek_argb()?;
+    execute_realtek(&mut output, &realtek_write_unlock())?;
+    let header = execute_realtek(&mut output, &realtek_header_read())?;
+    if header.len() != REALTEK_HEADER_SIZE {
+        return Err("Realtek RTL9209 returned an invalid ARGB header size".into());
+    }
+    let mut header_array = [0_u8; REALTEK_HEADER_SIZE];
+    header_array.copy_from_slice(&header);
+    let brightness_offset = 42 + group * 2;
+    if brightness_offset + 2 > REALTEK_HEADER_SIZE {
+        return Err("Realtek ARGB group must be 0..=4".into());
+    }
+    header_array[brightness_offset..brightness_offset + 2]
+        .copy_from_slice(&(u16::from(settings.brightness) << 8).to_le_bytes());
+
+    if let Some(direct) = direct {
+        execute_realtek(&mut output, &app_control)?;
+        execute_realtek(&mut output, &realtek_header_write(&header_array))?;
+        execute_realtek(&mut output, &direct)?;
+    } else {
+        let current = execute_realtek(&mut output, &realtek_group_read(group)?)?;
+        if current.len() != 96 {
+            return Err("Realtek RTL9209 returned an invalid group-state size".into());
+        }
+        let mut group_array = [0_u8; 96];
+        group_array.copy_from_slice(&current);
+        let state = RealtekGroupState::from_bytes(group_array).effect(mode, colors, settings)?;
+        execute_realtek(&mut output, &realtek_header_write(&header_array))?;
+        execute_realtek(&mut output, &realtek_group_write(group, state.bytes())?)?;
+        execute_realtek(&mut output, &app_control)?;
+    }
+    println!("Applied one explicitly confirmed reversible Realtek RTL9209 ARGB lighting update.");
+    Ok(())
+}
+
+fn set_nzxt_hue1(
+    mode: &str,
+    speed: &str,
+    direction: &str,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    use openrustygb_driver_nzxt_hue1::{
+        MODE_ALERT, MODE_ALTERNATING, MODE_BREATHING, MODE_CANDLELIGHT, MODE_COVER_MARQUEE,
+        MODE_FADING, MODE_FIXED, MODE_MARQUEE, MODE_PULSING, MODE_SPECTRUM, MODE_WAVE, MODE_WINGS,
+    };
+
+    let mode_value = match mode {
+        "direct" => MODE_FIXED,
+        "fading" => MODE_FADING,
+        "rainbow-wave" => MODE_SPECTRUM,
+        "marquee" => MODE_MARQUEE,
+        "cover-marquee" => MODE_COVER_MARQUEE,
+        "alternating" => MODE_ALTERNATING,
+        "pulsing" => MODE_PULSING,
+        "breathing" => MODE_BREATHING,
+        "alert" => MODE_ALERT,
+        "candlelight" => MODE_CANDLELIGHT,
+        "wings" => MODE_WINGS,
+        "wave" => MODE_WAVE,
+        _ => return Err(format!("unknown NZXT Hue 1 mode {mode}").into()),
+    };
+    let speed = parse_u8_decimal(speed, "speed")?;
+    if speed > 4 {
+        return Err("NZXT Hue 1 speed must be in 0..=4".into());
+    }
+    let direction_left = match direction {
+        "left" => true,
+        "right" => false,
+        _ => return Err("NZXT Hue 1 direction must be left or right".into()),
+    };
+
+    let reports = if mode_value == MODE_FIXED {
+        nzxt_hue1_direct_reports(colors)
+            .ok_or("NZXT Hue 1 Direct supports at most 40 colors")?
+            .to_vec()
+    } else {
+        NzxtHue1Effect {
+            mode: mode_value,
+            speed,
+            direction_left,
+            colors,
+        }
+        .reports()?
+    };
+
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_nzxt_hue1);
+    let endpoint = exact
+        .next()
+        .ok_or("NZXT Smart Device V1 HID endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one NZXT Smart Device V1 endpoint found; refusing to choose".into());
+    }
+    let mut output =
+        HidOutput::<NZXT_HUE1_REPORT_LEN>::open_matching(&endpoint, nzxt_hue1_matcher())?;
+    let identity = initialize_nzxt_hue1(&mut output)?;
+    apply_nzxt_hue1_reports(&mut output, reports)?;
+    println!(
+        "Applied one guarded reversible NZXT Hue 1 transaction using firmware {} ({} LEDs).",
+        identity.firmware_version, identity.led_count
+    );
+    Ok(())
+}
+
+fn set_cryorig_command(command: CryorigCommand) -> Result<(), Box<dyn Error>> {
+    validate_cryorig_command(&command)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut matching = endpoints.into_iter().filter(matches_cryorig);
+    let endpoint = matching
+        .next()
+        .ok_or("CRYORIG H7 Quad Lumi endpoint not found")?;
+    if matching.next().is_some() {
+        return Err("more than one CRYORIG H7 Quad Lumi endpoint found; refusing to choose".into());
+    }
+
+    let mut output = HidOutput::<CRYORIG_REPORT_LEN>::open_matching(&endpoint, CRYORIG_MATCH)?;
+    let firmware = CryorigFirmwareQuery::new().apply(&mut output)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(63).expect("sixty-three is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, CryorigBackend { output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("CRYORIG command was unexpectedly superseded".into());
+        }
+    }
+    println!("Applied one reversible CRYORIG H7 Quad Lumi transaction (firmware {firmware}).");
+    Ok(())
+}
+
+fn validate_cryorig_command(command: &CryorigCommand) -> Result<(), CryorigInvalidSettings> {
+    match command {
+        CryorigCommand::Direct(colors) => {
+            if colors.len() != 10 {
+                return Err(CryorigInvalidSettings::ColorCount {
+                    mode: CryorigMode::Direct,
+                    count: colors.len(),
+                    min: 10,
+                    max: 10,
+                });
+            }
+            for zone in 0..2 {
+                let start = zone * 5;
+                CryorigDirectTransaction::new(zone, &colors[start..start + 5])?;
+            }
+        }
+        CryorigCommand::Effect {
+            zones,
+            mode,
+            speed,
+            direction,
+            colors,
+        } => {
+            for &zone in zones {
+                CryorigEffectTransaction::new(zone, *mode, *speed, *direction, colors)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2904,6 +14468,184 @@ fn set_hyperx_mousemat_colors(colors: Vec<Rgb8>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn set_hyperx_mouse_direct(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_hyperx_mouse(&endpoint).map(|model| (endpoint, model)))
+        .filter(|(_, model)| model.protocol != HyperXMouseProtocol::Dart);
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("supported non-Dart HyperX Pulsefire lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported non-Dart HyperX Pulsefire endpoint found; refusing to choose"
+                .into(),
+        );
+    }
+
+    match model.protocol {
+        HyperXMouseProtocol::Surge => {
+            let transaction = HyperXMouseSurgeDirect::new(colors)?;
+            let mut output =
+                HidOutput::<HYPERX_MOUSE_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+            transaction.apply(&mut output)?;
+        }
+        HyperXMouseProtocol::FpsProCore => {
+            let transaction = HyperXMouseFpsDirect::new(colors)?;
+            let mut output =
+                HidOutput::<HYPERX_MOUSE_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+            transaction.apply(&mut output)?;
+        }
+        HyperXMouseProtocol::Raid => {
+            let transaction = HyperXMouseRaidDirect::new(colors)?;
+            let mut output =
+                HidOutput::<HYPERX_MOUSE_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+            transaction.apply(&mut output)?;
+        }
+        HyperXMouseProtocol::Haste => {
+            let transaction = HyperXMouseHasteDirect::new(colors)?;
+            let mut output = HidOutput::<HYPERX_MOUSE_HASTE_REPORT_LEN>::open_matching(
+                &endpoint,
+                model.matcher,
+            )?;
+            transaction.apply(&mut output)?;
+        }
+        HyperXMouseProtocol::Dart => unreachable!("Dart endpoints were filtered above"),
+    }
+    println!(
+        "Applied one reversible {} direct-color transaction.",
+        model.name
+    );
+    Ok(())
+}
+
+fn set_hyperx_dart(
+    mode: HyperXMouseDartMode,
+    brightness: u8,
+    speed: u8,
+    colors: [Rgb8; 2],
+) -> Result<(), Box<dyn Error>> {
+    let transaction = HyperXMouseDartTransaction::new(mode, colors, brightness, speed)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_hyperx_mouse(&endpoint).map(|model| (endpoint, model)))
+        .filter(|(_, model)| model.protocol == HyperXMouseProtocol::Dart);
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("supported HyperX Pulsefire Dart lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported HyperX Pulsefire Dart endpoint found; refusing to choose"
+                .into(),
+        );
+    }
+    let mut output =
+        HidOutput::<HYPERX_MOUSE_DART_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+    transaction.apply(&mut output)?;
+    println!(
+        "Applied one reversible {} lighting-mode transaction.",
+        model.name
+    );
+    Ok(())
+}
+
+fn save_hyperx_dart() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_hyperx_mouse(&endpoint).map(|model| (endpoint, model)))
+        .filter(|(_, model)| model.protocol == HyperXMouseProtocol::Dart);
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("supported HyperX Pulsefire Dart lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported HyperX Pulsefire Dart endpoint found; refusing to choose"
+                .into(),
+        );
+    }
+    let mut output =
+        HidOutput::<HYPERX_MOUSE_DART_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+    HyperXMouseDartSave::new().apply(&mut output)?;
+    println!(
+        "Saved the current {} lighting settings to onboard memory.",
+        model.name
+    );
+    Ok(())
+}
+
+fn set_hyperx_microphone_colors(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let transaction = HyperXMicrophoneColorTransaction::new(colors)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_hyperx_microphone(&endpoint).map(|model| (endpoint, model)));
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("exact supported HyperX microphone lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported HyperX microphone endpoint found; refusing to choose".into(),
+        );
+    }
+    let mut output =
+        HidOutput::<HYPERX_MICROPHONE_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+    transaction.apply(&mut output)?;
+    println!(
+        "Applied one reversible {} two-LED direct-color transaction.",
+        model.name
+    );
+    Ok(())
+}
+
+fn set_hyperx_microphone_v2_colors(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let transaction = HyperXMicrophoneV2ColorTransaction::new(colors)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_hyperx_microphone_v2);
+    let endpoint = exact
+        .next()
+        .ok_or("exact HyperX QuadCast 2 S lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one HyperX QuadCast 2 S endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<HYPERX_MICROPHONE_V2_REPORT_LEN>::open_matching(
+        &endpoint,
+        HYPERX_MICROPHONE_V2_MATCH,
+    )?;
+    let mut state = HyperXMicrophoneV2CommunicationState::default();
+    let summary = transaction.apply(&mut output, &mut state)?;
+    println!(
+        "Applied one reversible HyperX QuadCast 2 S 108-LED direct-color transaction ({} acknowledgements, {} missed/invalid).",
+        summary.acknowledged, summary.missed_or_invalid
+    );
+    Ok(())
+}
+
+fn save_hyperx_microphone_v2_colors(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let transaction = HyperXMicrophoneV2SaveTransaction::new(colors)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_hyperx_microphone_v2);
+    let endpoint = exact
+        .next()
+        .ok_or("exact HyperX QuadCast 2 S lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one HyperX QuadCast 2 S endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<HYPERX_MICROPHONE_V2_REPORT_LEN>::open_matching(
+        &endpoint,
+        HYPERX_MICROPHONE_V2_MATCH,
+    )?;
+    let mut state = HyperXMicrophoneV2CommunicationState::default();
+    let summary = transaction.apply(&mut output, &mut state)?;
+    println!(
+        "Saved HyperX QuadCast 2 S colors persistently ({} acknowledgements, {} missed/invalid).",
+        summary.acknowledged, summary.missed_or_invalid
+    );
+    Ok(())
+}
+
 fn set_lego_command(command: LegoCommand) -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let mut exact = endpoints.into_iter().filter(matches_lego);
@@ -2956,6 +14698,56 @@ fn set_luxafor(command: LuxaforCommand) -> Result<(), Box<dyn Error>> {
         }
     }
     println!("Applied one reversible Luxafor Flag lighting transaction.");
+    Ok(())
+}
+
+fn set_srgbmods(command: SrgbCommand) -> Result<(), Box<dyn Error>> {
+    let expected_kind = command.kind();
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_srgbmods(endpoint).is_some_and(|kind| kind == expected_kind));
+    let endpoint = exact
+        .next()
+        .ok_or("supported SRGBmods endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one matching SRGBmods endpoint found; refusing to choose".into());
+    }
+    let approved = if SRGBMODS_PICO_MATCH.matches(&endpoint) {
+        SRGBMODS_PICO_MATCH
+    } else {
+        SRGBMODS_V1_MATCH
+    };
+    let output = HidOutput::<SRGBMODS_REPORT_LEN>::open_matching(&endpoint, approved)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(47).expect("forty-seven is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let persistent = matches!(command, SrgbCommand::V1Hardware { .. });
+    let actor = ControllerActor::start(
+        target,
+        SrgbBackend {
+            output,
+            kind: expected_kind,
+        },
+        4,
+    )?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("SRGBmods command was unexpectedly superseded".into());
+        }
+    }
+    if persistent {
+        println!(
+            "Applied one explicitly confirmed persistent SRGBmods V1 hardware-mode transaction."
+        );
+    } else {
+        println!("Applied one reversible SRGBmods Direct transaction.");
+    }
     Ok(())
 }
 
@@ -3012,6 +14804,58 @@ fn set_aoc_mouse_mode(command: AocMouseCommand) -> Result<(), Box<dyn Error>> {
         }
     }
     println!("Applied one reversible AOC GM500 mode transaction.");
+    Ok(())
+}
+
+fn parse_bloody_device(value: &str) -> Result<BloodyDevice, Box<dyn Error>> {
+    match value {
+        "w60-pro" => Ok(BloodyDevice::W60Pro),
+        "w70-max" => Ok(BloodyDevice::W70Max),
+        "w90-max" => Ok(BloodyDevice::W90Max),
+        "w90-pro" => Ok(BloodyDevice::W90Pro),
+        "mp50rs" => Ok(BloodyDevice::Mp50Rs),
+        _ => Err("model must be w60-pro, w70-max, w90-max, w90-pro, or mp50rs".into()),
+    }
+}
+
+fn set_a4tech_bloody(device: BloodyDevice, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if device == BloodyDevice::B820R {
+        BloodyB820RDirectTransaction::new(colors)
+            .map_err(|error| -> Box<dyn Error> { Box::new(error) })?;
+    } else {
+        BloodyMouseDirectTransaction::new(device, colors)
+            .map_err(|error| -> Box<dyn Error> { Box::new(error) })?;
+    }
+    let model = BLOODY_MODELS
+        .iter()
+        .copied()
+        .find(|model| model.device == device)
+        .ok_or("unsupported A4Tech/Bloody device")?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| model.matcher.matches(endpoint));
+    let endpoint = exact
+        .next()
+        .ok_or("exact A4Tech/Bloody lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one exact A4Tech/Bloody endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<BLOODY_REPORT_LEN>::open_matching(&endpoint, model.matcher)?;
+    BloodyControlTransaction::new(1).apply(&mut output)?;
+    if device == BloodyDevice::B820R {
+        let result = BloodyB820RDirectTransaction::new(colors)
+            .map_err(|error| -> Box<dyn Error> { Box::new(error) })?
+            .apply(&mut output);
+        let release = BloodyControlTransaction::new(0).apply(&mut output);
+        result?;
+        release?;
+    } else {
+        BloodyMouseDirectTransaction::new(device, colors)
+            .map_err(|error| -> Box<dyn Error> { Box::new(error) })?
+            .apply(&mut output)?;
+    }
+    println!("Applied one explicitly confirmed reversible A4Tech/Bloody Direct transaction.");
     Ok(())
 }
 
@@ -3581,6 +15425,627 @@ fn set_msi_laptop_colors(
     Ok(())
 }
 
+fn set_lg_monitor(command: LgCommand) -> Result<(), Box<dyn Error>> {
+    match &command {
+        LgCommand::Direct(colors) => {
+            LgDirectTransaction::new(colors, LgState::default())?;
+        }
+        LgCommand::Persistent {
+            mode,
+            brightness,
+            color,
+        } => {
+            LgPersistentModeTransaction::new(*mode, *brightness, *color, LgState::default())?;
+        }
+    }
+
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_lg);
+    let endpoint = exact
+        .next()
+        .ok_or("exact LG 27GN950-B lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one LG 27GN950-B endpoint found; refusing to choose".into());
+    }
+    let output = HidOutput::<LG_REPORT_LEN>::open_matching(&endpoint, LG_MATCH)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(57).expect("fifty-seven is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let persistent = matches!(command, LgCommand::Persistent { .. });
+    let actor = ControllerActor::start(
+        target,
+        LgBackend {
+            output,
+            state: LgState::default(),
+        },
+        4,
+    )?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("LG monitor command was unexpectedly superseded".into());
+        }
+    }
+    if persistent {
+        println!("Applied one guarded LG monitor automatic-save hardware-mode transaction.");
+    } else {
+        println!("Applied one reversible LG monitor Direct transaction.");
+    }
+    Ok(())
+}
+
+fn set_lenovo(command: LenovoCommand) -> Result<(), Box<dyn Error>> {
+    LenovoTransaction::new(
+        command.mode,
+        command.brightness,
+        command.speed,
+        &command.colors,
+    )?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_lenovo);
+    let endpoint = exact
+        .next()
+        .ok_or("exact Lenovo motherboard lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one Lenovo motherboard lighting endpoint found; refusing to choose".into(),
+        );
+    }
+    let output = HidOutput::<LENOVO_REPORT_LEN>::open_matching(&endpoint, LENOVO_MATCH)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(46).expect("forty-six is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let mode = command.mode;
+    let actor = ControllerActor::start(target, LenovoBackend { output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("Lenovo motherboard mode command was unexpectedly superseded".into());
+        }
+    }
+    println!(
+        "Applied one guarded Lenovo motherboard {} transaction; the device saves this mode automatically.",
+        mode.name()
+    );
+    Ok(())
+}
+
+fn set_arctic_colors(colors: [Rgb8; ARCTIC_CHANNEL_COUNT]) -> Result<(), Box<dyn Error>> {
+    arctic_rgb_request(&colors)?;
+    let endpoints = SerialInventory::usb_matching(ARCTIC_VID, ARCTIC_PID)?;
+    let mut exact = endpoints.into_iter();
+    let endpoint = exact
+        .next()
+        .ok_or("Arctic RGB Controller CH341 serial endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one Arctic RGB Controller serial endpoint found; refusing to choose".into(),
+        );
+    }
+
+    let config = SerialConfig::new(ARCTIC_BAUD_RATE)
+        .with_stop_bits(StopBits::Two)
+        .with_timeout(Duration::from_millis(250));
+    let mut output = SerialConnection::open_matching(&endpoint, config)?;
+    output.set_serial_dtr(true)?;
+    if let Err(error) = identify_arctic(&mut output) {
+        let _ = output.set_serial_dtr(false);
+        return Err(error.into());
+    }
+
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(90).expect("ninety is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, ArcticBackend { output }, 4)?;
+    let outcome = actor
+        .submit_barrier(target, ArcticCommand { colors })?
+        .wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("Arctic RGB Controller command was unexpectedly superseded".into());
+        }
+    }
+    println!("Applied one reversible Arctic RGB Controller four-channel transaction.");
+    Ok(())
+}
+
+fn probe_lifx(ip: &str, name: &str, mode: &str) -> Result<(), Box<dyn Error>> {
+    let (multizone, extended) = match mode {
+        "single" => (false, false),
+        "multizone" => (true, false),
+        "extended" => (true, true),
+        _ => return Err("LIFX mode must be single, multizone, or extended".into()),
+    };
+    let device = LifxDevice::new(ip, name, multizone, extended)?;
+    println!(
+        "Configured LIFX target: {} (settings key {}, UDP port {}).",
+        device.location(),
+        LIFX_SETTINGS_KEY,
+        LIFX_PORT
+    );
+    println!("Probe completed without opening a socket or writing data.");
+    Ok(())
+}
+
+fn set_lifx(ip: &str, mode: &str, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    use std::net::UdpSocket;
+    let mut builder = LifxPacketBuilder::new();
+    let packets = match mode {
+        "single" => {
+            if colors.len() != 1 {
+                return Err("single-zone LIFX requires exactly one color".into());
+            }
+            vec![builder.set_color(colors[0])]
+        }
+        "multizone" => {
+            if colors.is_empty() || colors.len() > 255 {
+                return Err("legacy multizone LIFX requires 1..=255 colors".into());
+            }
+            (0..=u8::MAX)
+                .zip(colors.iter().copied())
+                .map(|(index, color)| builder.set_zone_color(index, color))
+                .collect()
+        }
+        "extended" => vec![builder.set_extended_colors(colors)?],
+        _ => return Err("LIFX mode must be single, multizone, or extended".into()),
+    };
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.connect((ip, LIFX_PORT))?;
+    for packet in packets {
+        let sent = socket.send(&packet)?;
+        if sent != packet.len() {
+            return Err("short LIFX UDP write".into());
+        }
+    }
+    println!("Applied one guarded reversible LIFX direct-color transaction.");
+    Ok(())
+}
+
+fn probe_nanoleaf(address: &str, port: &str, auth_token: &str) -> Result<(), Box<dyn Error>> {
+    let port = port.parse::<u16>()?;
+    let device = NanoleafDevice::new(address, port, auth_token)?;
+    println!(
+        "Configured Nanoleaf target: {} (settings key {}).",
+        device.location(),
+        NANOLEAF_SETTINGS_KEY
+    );
+    println!("Probe completed without opening a socket or writing data.");
+    Ok(())
+}
+
+fn nanoleaf_http(
+    device: &NanoleafDevice,
+    request: &NanoleafHttpRequest,
+) -> Result<openrustygb_driver_nanoleaf::HttpResponse, Box<dyn Error>> {
+    let host = format!("{}:{}", device.address, device.port);
+    let mut stream = connect_tcp((device.address.as_str(), device.port))?;
+    let response = request.apply(&mut stream, &host)?;
+    if !response.successful() {
+        return Err(format!(
+            "Nanoleaf HTTP request failed with status {}",
+            response.status
+        )
+        .into());
+    }
+    Ok(response)
+}
+
+fn set_nanoleaf_direct(
+    address: &str,
+    port: &str,
+    auth_token: &str,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let port = port.parse::<u16>()?;
+    let device = NanoleafDevice::new(address, port, auth_token)?;
+    let metadata = nanoleaf_http(&device, &NanoleafHttpRequest::metadata(&device))?;
+    let info = NanoleafDeviceInfo::from_json(&metadata.body)?;
+    let version = info
+        .model()
+        .external_version()
+        .ok_or("Nanoleaf model does not support native external control")?;
+    // Build the frame first. A bad color count must not leave external control on.
+    let frame = nanoleaf_external_frame(version, &info.panel_ids, colors)?;
+    let start = nanoleaf_http(
+        &device,
+        &NanoleafHttpRequest::start_external(&device, version),
+    )?;
+    let target = match version {
+        NanoleafExternalVersion::V1 => nanoleaf_v1_target(&start.body)?,
+        NanoleafExternalVersion::V2 => (device.address.clone(), NANOLEAF_V2_PORT),
+    };
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    let actual = socket.send_to(&frame, (target.0.as_str(), target.1))?;
+    if actual != frame.len() {
+        return Err(format!(
+            "short Nanoleaf UDP write: expected {} bytes, wrote {actual}",
+            frame.len()
+        )
+        .into());
+    }
+    println!("Applied one guarded reversible Nanoleaf external-control color transaction.");
+    Ok(())
+}
+
+fn set_nanoleaf_effect(
+    address: &str,
+    port: &str,
+    auth_token: &str,
+    effect: &str,
+    brightness: &str,
+) -> Result<(), Box<dyn Error>> {
+    let port = port.parse::<u16>()?;
+    let brightness = parse_u8_decimal(brightness, "brightness")?;
+    if brightness > 100 {
+        return Err("Nanoleaf brightness must be in 0..=100".into());
+    }
+    let device = NanoleafDevice::new(address, port, auth_token)?;
+    nanoleaf_http(
+        &device,
+        &NanoleafHttpRequest::select_effect(&device, effect),
+    )?;
+    nanoleaf_http(
+        &device,
+        &NanoleafHttpRequest::brightness(&device, brightness),
+    )?;
+    println!("Applied one guarded reversible Nanoleaf effect/brightness transaction.");
+    Ok(())
+}
+
+fn parse_philips_wiz_bool(value: &str, field: &str) -> Result<bool, Box<dyn Error>> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("Philips Wiz {field} must be 0 or 1").into()),
+    }
+}
+
+fn parse_philips_wiz_strategy(value: &str) -> Result<PhilipsWizWhiteStrategy, Box<dyn Error>> {
+    match value {
+        "Average" => Ok(PhilipsWizWhiteStrategy::Average),
+        "Minimum" => Ok(PhilipsWizWhiteStrategy::Minimum),
+        "None" => Ok(PhilipsWizWhiteStrategy::None),
+        _ => Err("Philips Wiz white strategy must be Average, Minimum, or None".into()),
+    }
+}
+
+fn probe_philips_wiz(
+    ip: &str,
+    cool: &str,
+    warm: &str,
+    strategy: &str,
+) -> Result<(), Box<dyn Error>> {
+    let device = PhilipsWizDevice::new(
+        ip,
+        parse_philips_wiz_bool(cool, "cool-white flag")?,
+        parse_philips_wiz_bool(warm, "warm-white flag")?,
+        parse_philips_wiz_strategy(strategy)?,
+    )?;
+    println!(
+        "Configured Philips Wiz target: {} (settings key {}, UDP port {}).",
+        device.location(),
+        PHILIPS_WIZ_SETTINGS_KEY,
+        PHILIPS_WIZ_PORT
+    );
+    println!("Probe completed without opening a socket or writing network data.");
+    Ok(())
+}
+
+fn set_philips_wiz_direct(
+    ip: &str,
+    cool: &str,
+    warm: &str,
+    strategy: &str,
+    color: &str,
+    brightness: &str,
+) -> Result<(), Box<dyn Error>> {
+    let device = PhilipsWizDevice::new(
+        ip,
+        parse_philips_wiz_bool(cool, "cool-white flag")?,
+        parse_philips_wiz_bool(warm, "warm-white flag")?,
+        parse_philips_wiz_strategy(strategy)?,
+    )?;
+    let command = PhilipsWizColorCommand::new(
+        parse_rgb(color)?,
+        parse_u8_decimal(brightness, "brightness")?,
+    )?;
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.send_to(
+        &command.packet(&device),
+        (device.ip.as_str(), PHILIPS_WIZ_PORT),
+    )?;
+    println!("Applied one guarded reversible Philips Wiz direct-color transaction.");
+    Ok(())
+}
+
+fn set_philips_wiz_scene(ip: &str, scene: &str, brightness: &str) -> Result<(), Box<dyn Error>> {
+    let command = PhilipsWizSceneCommand::new(
+        parse_u8_decimal(scene, "scene")?,
+        parse_u8_decimal(brightness, "brightness")?,
+    )?;
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.send_to(&command.packet(), (ip, PHILIPS_WIZ_PORT))?;
+    println!("Applied one guarded reversible Philips Wiz scene transaction.");
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ArcticCommand {
+    colors: [Rgb8; ARCTIC_CHANNEL_COUNT],
+}
+
+#[derive(Debug)]
+struct ArcticBackend {
+    output: SerialConnection,
+}
+
+impl ControllerBackend for ArcticBackend {
+    type Barrier = ArcticCommand;
+    type Error = ArcticError<SerialTransportError>;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        apply_arctic_colors(&mut self.output, &[color; ARCTIC_CHANNEL_COUNT])
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        apply_arctic_colors(&mut self.output, &command.colors)
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        self.output
+            .set_serial_dtr(false)
+            .map_err(ArcticError::Transport)
+    }
+}
+
+fn set_blinkytape_colors(port_name: &str, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    blinkytape_frame(colors)?;
+    let endpoints = SerialInventory::usb_matching(BLINKYTAPE_VID, BLINKYTAPE_PID)?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| endpoint.port_name == port_name);
+    let endpoint = exact
+        .next()
+        .ok_or("approved BlinkyTape USB serial endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one BlinkyTape endpoint has the requested port name".into());
+    }
+
+    let mut output =
+        SerialConnection::open_matching(&endpoint, SerialConfig::new(BLINKYTAPE_BAUD_RATE))?;
+    apply_blinkytape_colors(&mut output, colors)?;
+    println!(
+        "Applied one reversible BlinkyTape direct-color transaction to {}.",
+        endpoint.port_name
+    );
+    Ok(())
+}
+
+fn set_hyte_nexus_colors(
+    port_name: &str,
+    model: HyteNexusModel,
+    channel: usize,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(HYTE_NEXUS_VID, model.product_id())?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| endpoint.port_name == port_name);
+    let endpoint = exact
+        .next()
+        .ok_or("approved HYTE Nexus USB serial endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one HYTE Nexus endpoint has the requested port name".into());
+    }
+    let mut output =
+        SerialConnection::open_matching(&endpoint, SerialConfig::new(HYTE_NEXUS_BAUD_RATE))?;
+    let _device_info = read_hyte_nexus_device(&mut output)?;
+    let firmware = read_hyte_nexus_firmware(&mut output)?;
+    let mut infos = Vec::with_capacity(model.channel_count());
+    for current in 0..model.channel_count() {
+        infos.push(if model.is_nexus_channel(current) {
+            Some(read_hyte_nexus_channel(&mut output, model, current)?)
+        } else {
+            None
+        });
+    }
+    let expected =
+        hyte_nexus_channel_led_count(model, channel, infos.get(channel).and_then(Option::as_ref));
+    if colors.len() != expected {
+        return Err(format!(
+            "{} channel {channel} requires {expected} colors after native topology discovery, got {}",
+            model.name(),
+            colors.len()
+        )
+        .into());
+    }
+    apply_hyte_nexus_stream(&mut output, model, channel, colors)?;
+    println!(
+        "Applied one reversible {} channel {} direct-color transaction to {} ({}).",
+        model.name(),
+        channel,
+        endpoint.port_name,
+        firmware
+    );
+    Ok(())
+}
+
+fn open_hue_plus(port_name: &str) -> Result<SerialConnection, Box<dyn Error>> {
+    let endpoints = SerialInventory::usb_matching(HUE_PLUS_VID, HUE_PLUS_PID)?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| endpoint.port_name == port_name);
+    let endpoint = exact
+        .next()
+        .ok_or("approved NZXT Hue+ USB serial endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one NZXT Hue+ endpoint has the requested port name".into());
+    }
+    Ok(SerialConnection::open_matching(
+        &endpoint,
+        SerialConfig::new(HUE_PLUS_BAUD_RATE),
+    )?)
+}
+
+fn validate_hue_plus_effect_colors(mode: HuePlusMode, count: usize) -> Result<(), Box<dyn Error>> {
+    let valid = match mode {
+        HuePlusMode::Spectrum | HuePlusMode::Alert => count == 0,
+        HuePlusMode::Marquee | HuePlusMode::Candlelight | HuePlusMode::Wings => count == 1,
+        HuePlusMode::Alternating => (1..=2).contains(&count),
+        HuePlusMode::Fading
+        | HuePlusMode::CoverMarquee
+        | HuePlusMode::Pulsing
+        | HuePlusMode::Breathing => (1..=8).contains(&count),
+        HuePlusMode::Wave => count <= 40,
+        HuePlusMode::Fixed | HuePlusMode::Direct => false,
+    };
+    if !valid {
+        return Err(format!(
+            "invalid color count {count} for NZXT Hue+ {} mode",
+            mode.name()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn set_hue_plus_direct(
+    port_name: &str,
+    channel: u8,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let channel = usize::from(channel);
+    if channel >= HUE_PLUS_CHANNEL_COUNT {
+        return Err("NZXT Hue+ channel must be 0 or 1".into());
+    }
+    if colors.len() > 40 {
+        return Err("NZXT Hue+ direct mode supports at most 40 colors per channel".into());
+    }
+    let mut output = open_hue_plus(port_name)?;
+    let detected = query_hue_plus_channel_leds(&mut output, channel)?;
+    apply_hue_plus_direct(&mut output, channel, colors)?;
+    println!(
+        "Applied one reversible NZXT Hue+ Direct transaction to channel {channel} on {port_name}; topology query reported {detected} LEDs."
+    );
+    Ok(())
+}
+
+fn set_hue_plus_effect(
+    port_name: &str,
+    channel: u8,
+    mode: HuePlusMode,
+    speed: u8,
+    direction_left: bool,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let channel = usize::from(channel);
+    if channel >= HUE_PLUS_CHANNEL_COUNT {
+        return Err("NZXT Hue+ channel must be 0 or 1".into());
+    }
+    if speed > 4 {
+        return Err("NZXT Hue+ speed must be in 0..=4".into());
+    }
+    validate_hue_plus_effect_colors(mode, colors.len())?;
+    let mut output = open_hue_plus(port_name)?;
+    let detected = query_hue_plus_channel_leds(&mut output, channel)?;
+    apply_hue_plus_effect(&mut output, channel, mode, speed, direction_left, colors)?;
+    println!(
+        "Applied one guarded NZXT Hue+ {} transaction to channel {channel} on {port_name}; topology query reported {detected} LEDs.",
+        mode.name()
+    );
+    Ok(())
+}
+
+fn set_sony_ds4_color(color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_sony(endpoint) == Some(SonyModel::DualShock4));
+    let endpoint = exact
+        .next()
+        .ok_or("exact supported Sony DualShock 4 lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Sony DualShock 4 endpoint found; refusing to choose".into());
+    }
+    let matcher = sony_matcher_for_endpoint(&endpoint)
+        .ok_or("Sony DualShock 4 endpoint no longer matches the approved detector")?;
+    let mut output = HidOutput::<SONY_REPORT_LEN>::open_matching(&endpoint, matcher)?;
+    let connection = detect_ds4_connection(&mut output)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(70).expect("seventy is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, SonyDs4Backend { connection, output }, 4)?;
+    let outcome = actor.submit_whole_color(target, color)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("Sony DualShock 4 color command was unexpectedly superseded".into());
+        }
+    }
+    println!("Applied one reversible Sony DualShock 4 lightbar transaction ({connection:?}).");
+    Ok(())
+}
+
+fn set_sony_dualsense(command: SonyDualSenseCommand) -> Result<(), Box<dyn Error>> {
+    SonyDualSenseTransaction::new(
+        SonyConnection::Usb,
+        command.mode,
+        command.brightness,
+        &command.colors,
+    )?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter_map(|endpoint| {
+        match_sony(&endpoint).and_then(|model| {
+            matches!(model, SonyModel::DualSense | SonyModel::DualSenseEdge)
+                .then_some((endpoint, model))
+        })
+    });
+    let (endpoint, model) = exact
+        .next()
+        .ok_or("exact supported Sony DualSense lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Sony DualSense endpoint found; refusing to choose".into());
+    }
+    let connection = SonyConnection::dualsense_from_endpoint(&endpoint);
+    let matcher = sony_matcher_for_endpoint(&endpoint)
+        .ok_or("Sony DualSense endpoint no longer matches the approved detector")?;
+    let output = HidOutput::<SONY_REPORT_LEN>::open_matching(&endpoint, matcher)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(71).expect("seventy-one is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, SonyDualSenseBackend { connection, output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("Sony DualSense command was unexpectedly superseded".into());
+        }
+    }
+    println!(
+        "Applied one reversible {} lighting transaction ({connection:?}).",
+        model.name()
+    );
+    Ok(())
+}
+
 fn set_aoc_keyboard(command: AocKeyboardCommand) -> Result<(), Box<dyn Error>> {
     match &command {
         AocKeyboardCommand::Direct { brightness, colors } => {
@@ -3789,6 +16254,45 @@ fn set_aorus_case_mode(command: AorusCaseCommand) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+fn set_atc800_mode(command: Atc800Command) -> Result<(), Box<dyn Error>> {
+    // Validate the complete transaction before any device is opened.
+    for zone in command.target.zones() {
+        Atc800ModeTransaction::new(
+            zone,
+            command.mode,
+            command.brightness,
+            command.speed,
+            &command.colors,
+        )?;
+    }
+
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_atc800);
+    let endpoint = exact
+        .next()
+        .ok_or("exact Gigabyte AORUS ATC800 lighting endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one AORUS ATC800 endpoint found; refusing to choose".into());
+    }
+    let output = HidOutput::<ATC800_REPORT_LEN>::open_matching(&endpoint, ATC800_MATCH)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(89).expect("eighty-nine is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, Atc800Backend { output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => {}
+        CommandOutcome::Failed { error, .. } => return Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            return Err("AORUS ATC800 mode command was unexpectedly superseded".into());
+        }
+    }
+    println!("Applied one explicitly confirmed persistent Gigabyte AORUS ATC800 mode transaction.");
+    Ok(())
+}
+
 fn set_clevo_mode(command: ClevoCommand) -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let mut exact = endpoints.into_iter().filter(matches_clevo);
@@ -3971,6 +16475,204 @@ fn set_skydimo_colors(colors: Vec<Rgb8>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn set_skydimo_serial_colors(led_count: usize, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != led_count {
+        return Err(format!(
+            "Skydimo serial LED count is {led_count}, but {} colors were supplied",
+            colors.len()
+        )
+        .into());
+    }
+    let endpoints = SerialInventory::usb_matching(SKYDIMO_SERIAL_VID, SKYDIMO_SERIAL_PID)?;
+    let mut exact = endpoints.into_iter();
+    let endpoint = exact
+        .next()
+        .ok_or("Skydimo serial USB endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Skydimo serial endpoint found; refusing to choose".into());
+    }
+    let mut serial =
+        SerialConnection::open_matching(&endpoint, SerialConfig::new(SKYDIMO_SERIAL_BAUD_RATE))?;
+    let identity = identify_skydimo_serial(&mut serial)?;
+    let model = skydimo_serial_model(identity);
+    if model.resizable {
+        if led_count < model.min_led_count || led_count > model.max_led_count {
+            return Err(format!(
+                "Skydimo serial LED count {led_count} is outside {}..={} for {}",
+                model.min_led_count, model.max_led_count, model.identity.model_id
+            )
+            .into());
+        }
+    } else if led_count != model.led_count {
+        return Err(format!(
+            "{} has fixed LED count {}, got {led_count}",
+            model.identity.model_id, model.led_count
+        )
+        .into());
+    }
+    apply_skydimo_serial_frame(&mut serial, colors, led_count)?;
+    println!(
+        "Applied one guarded reversible Skydimo serial frame to {} ({} LEDs).",
+        model.identity.model_id, led_count
+    );
+    Ok(())
+}
+
+fn find_oks_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_oks);
+    let endpoint = exact
+        .next()
+        .ok_or("exact OKS keyboard interface-1 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one OKS keyboard endpoint found; refusing to choose".into());
+    }
+    Ok(endpoint)
+}
+
+fn set_oks_direct(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_oks_endpoint()?;
+    let topology = OksTopology::from_serial(endpoint.serial_number.as_deref().unwrap_or(""));
+    oks_frame_reports(topology, colors)?;
+    let mut output = HidOutput::<OKS_REPORT_LEN>::open_matching(&endpoint, OKS_MATCH)?;
+    initialize_oks(&mut output)?;
+    apply_oks_frame(&mut output, topology, colors)?;
+    println!(
+        "Applied one guarded reversible OKS Direct frame ({} LEDs).",
+        topology.led_count()
+    );
+    Ok(())
+}
+
+fn set_oks_mode(settings: OksModeSettings) -> Result<(), Box<dyn Error>> {
+    oks_mode_report(settings)?;
+    let endpoint = find_oks_endpoint()?;
+    let mut output = HidOutput::<OKS_REPORT_LEN>::open_matching(&endpoint, OKS_MATCH)?;
+    initialize_oks(&mut output)?;
+    apply_oks_mode(&mut output, settings)?;
+    println!("Applied one guarded reversible OKS hardware-mode transaction.");
+    Ok(())
+}
+
+fn find_nollie_endpoint()
+-> Result<(openrustygb_driver_api::HidEndpointInfo, NollieModel), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_nollie(&endpoint).map(|model| (endpoint, model)));
+    let selected = exact
+        .next()
+        .ok_or("supported Nollie HID endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one supported Nollie endpoint found; refusing to choose".into());
+    }
+    Ok(selected)
+}
+
+fn set_nollie_zone(zone: usize, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let (endpoint, model) = find_nollie_endpoint()?;
+    if zone >= model.channels() {
+        return Err(format!("Nollie zone {zone} is outside 0..{}", model.channels() - 1).into());
+    }
+    if colors.len() > model.max_leds_per_channel() {
+        return Err(format!(
+            "Nollie zone {zone} supports at most {} LEDs, got {}",
+            model.max_leds_per_channel(),
+            colors.len()
+        )
+        .into());
+    }
+    let mut zones = vec![Vec::new(); model.channels()];
+    zones[zone] = colors.to_vec();
+    match model.protocol() {
+        NollieProtocol::HighSpeed => {
+            let frame = NollieHighSpeedFrame::new(model, &zones)?;
+            let mut output = HidOutput::<NOLLIE_HIGH_REPORT_LEN>::open_matching(
+                &endpoint,
+                nollie_matcher(model),
+            )?;
+            frame.apply(&mut output)?;
+        }
+        NollieProtocol::FullSpeed { .. } => {
+            let frame = NollieFullSpeedFrame::new(model, &zones)?;
+            let mut output = HidOutput::<NOLLIE_FULL_REPORT_LEN>::open_matching(
+                &endpoint,
+                nollie_matcher(model),
+            )?;
+            frame.apply(&mut output)?;
+        }
+    }
+    println!(
+        "Applied one guarded reversible {} zone {} Direct transaction ({} LEDs).",
+        model.detector_name(),
+        zone,
+        colors.len()
+    );
+    Ok(())
+}
+
+fn configure_nollie_zone(zone: usize, led_count: usize) -> Result<(), Box<dyn Error>> {
+    let (endpoint, model) = find_nollie_endpoint()?;
+    if zone >= model.channels() {
+        return Err(format!("Nollie zone {zone} is outside 0..{}", model.channels() - 1).into());
+    }
+    if led_count > model.max_leds_per_channel() {
+        return Err(format!(
+            "Nollie zone {zone} supports at most {} LEDs, got {led_count}",
+            model.max_leds_per_channel()
+        )
+        .into());
+    }
+
+    if model.legacy_led_count_init() {
+        let report = nollie_led_count_init_report(model, &[led_count])?;
+        let mut output =
+            HidOutput::<NOLLIE_FULL_REPORT_LEN>::open_matching(&endpoint, nollie_matcher(model))?;
+        apply_nollie_config_report(&mut output, &report)?;
+        println!("Applied guarded reversible Nollie1 LED-count configuration ({led_count}).");
+    } else if model.legacy_mos_control() && zone == 26 {
+        let enabled = nollie_mos_enabled_for_zone_26(led_count);
+        let report = nollie_mos_report(model, enabled)?;
+        let mut output =
+            HidOutput::<NOLLIE_FULL_REPORT_LEN>::open_matching(&endpoint, nollie_matcher(model))?;
+        apply_nollie_config_report(&mut output, &report)?;
+        println!(
+            "Applied guarded reversible Nollie32 MOS configuration for zone 26 ({led_count} LEDs, MOS {}).",
+            if enabled { "enabled" } else { "disabled" }
+        );
+    } else {
+        println!(
+            "Validated {} zone {zone} size {led_count}; native sends no hardware configuration packet for this model/zone.",
+            model.detector_name()
+        );
+    }
+    Ok(())
+}
+
+fn set_fan_bus(port: &str, address: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if !(FAN_BUS_FIRST_ADDRESS..=FAN_BUS_LAST_ADDRESS).contains(&address) {
+        return Err(format!(
+            "FanBus address {address} is outside {FAN_BUS_FIRST_ADDRESS}..={FAN_BUS_LAST_ADDRESS}"
+        )
+        .into());
+    }
+    if colors.len() != FAN_BUS_LED_COUNT {
+        return Err(format!(
+            "FanBus requires exactly {FAN_BUS_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let serial = NamedSerialConnection::open(port, SerialConfig::new(FAN_BUS_BAUD_RATE))?;
+    let mut bus = FanBus::new(serial)?;
+    bus.set_leds(address, colors)?;
+    println!(
+        "Applied one guarded reversible FanBus Direct frame to {port}:{address} ({} LEDs).",
+        colors.len()
+    );
+    Ok(())
+}
+
 fn set_ek_mode(command: EkCommand) -> Result<(), Box<dyn Error>> {
     let endpoints = HidInventory::enumerate()?;
     let mut exact = endpoints.into_iter().filter(matches_ek);
@@ -4055,6 +16757,97 @@ fn set_wushi(command: WushiCommand) -> Result<(), Box<dyn Error>> {
     }
     println!("Applied one reversible JSAUX RGB Docking Station transaction.");
     Ok(())
+}
+
+#[derive(Clone, Debug)]
+enum CryorigCommand {
+    Direct(Vec<Rgb8>),
+    Effect {
+        zones: Vec<usize>,
+        mode: CryorigMode,
+        speed: u8,
+        direction: CryorigDirection,
+        colors: Vec<Rgb8>,
+    },
+}
+
+#[derive(Debug)]
+struct CryorigBackend {
+    output: HidOutput<CRYORIG_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+enum CryorigBackendError {
+    Settings(CryorigInvalidSettings),
+    Output(ExactWriteError<HidTransportError>),
+}
+
+impl fmt::Display for CryorigBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings(error) => write!(f, "invalid CRYORIG settings: {error}"),
+            Self::Output(error) => write!(f, "could not apply CRYORIG transaction: {error}"),
+        }
+    }
+}
+
+impl Error for CryorigBackendError {}
+
+impl CryorigBackend {
+    fn direct(&mut self, colors: &[Rgb8]) -> Result<(), CryorigBackendError> {
+        if colors.len() != 10 {
+            return Err(CryorigBackendError::Settings(
+                CryorigInvalidSettings::ColorCount {
+                    mode: CryorigMode::Direct,
+                    count: colors.len(),
+                    min: 10,
+                    max: 10,
+                },
+            ));
+        }
+        for zone in 0..2 {
+            let start = zone * 5;
+            CryorigDirectTransaction::new(zone, &colors[start..start + 5])
+                .map_err(CryorigBackendError::Settings)?
+                .apply(&mut self.output)
+                .map_err(CryorigBackendError::Output)?;
+        }
+        Ok(())
+    }
+}
+
+impl ControllerBackend for CryorigBackend {
+    type Barrier = CryorigCommand;
+    type Error = CryorigBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        self.direct(&[color; 10])
+    }
+
+    fn apply_barrier(&mut self, barrier: Self::Barrier) -> Result<(), Self::Error> {
+        match barrier {
+            CryorigCommand::Direct(colors) => self.direct(&colors),
+            CryorigCommand::Effect {
+                zones,
+                mode,
+                speed,
+                direction,
+                colors,
+            } => {
+                for zone in zones {
+                    CryorigEffectTransaction::new(zone, mode, speed, direction, &colors)
+                        .map_err(CryorigBackendError::Settings)?
+                        .apply(&mut self.output)
+                        .map_err(CryorigBackendError::Output)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -5035,6 +17828,90 @@ impl ControllerBackend for AorusCaseBackend {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Atc800Target {
+    Fans,
+    Top,
+    Both,
+}
+
+impl Atc800Target {
+    fn zones(self) -> impl Iterator<Item = Atc800Zone> {
+        let zones = match self {
+            Self::Fans => [Some(Atc800Zone::Fans), None],
+            Self::Top => [Some(Atc800Zone::Top), None],
+            Self::Both => [Some(Atc800Zone::Fans), Some(Atc800Zone::Top)],
+        };
+        zones.into_iter().flatten()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Atc800Command {
+    target: Atc800Target,
+    mode: Atc800Mode,
+    brightness: u8,
+    speed: u8,
+    colors: Vec<Rgb8>,
+}
+
+#[derive(Debug)]
+struct Atc800Backend {
+    output: HidOutput<ATC800_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+enum Atc800BackendError {
+    Settings(Atc800InvalidSettings),
+    Output(HidTransportError),
+}
+
+impl fmt::Display for Atc800BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings(error) => write!(f, "invalid AORUS ATC800 mode: {error}"),
+            Self::Output(error) => write!(f, "could not apply AORUS ATC800 mode: {error}"),
+        }
+    }
+}
+
+impl Error for Atc800BackendError {}
+
+impl ControllerBackend for Atc800Backend {
+    type Barrier = Atc800Command;
+    type Error = Atc800BackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        for zone in [Atc800Zone::Fans, Atc800Zone::Top] {
+            Atc800ModeTransaction::new(zone, Atc800Mode::Custom, 5, 2, &[color])
+                .map_err(Atc800BackendError::Settings)?
+                .apply(&mut self.output)
+                .map_err(Atc800BackendError::Output)?;
+        }
+        Ok(())
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        for zone in command.target.zones() {
+            Atc800ModeTransaction::new(
+                zone,
+                command.mode,
+                command.brightness,
+                command.speed,
+                &command.colors,
+            )
+            .map_err(Atc800BackendError::Settings)?
+            .apply(&mut self.output)
+            .map_err(Atc800BackendError::Output)?;
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ClevoCommand {
     mode: ClevoMode,
@@ -5642,6 +18519,239 @@ impl ControllerBackend for MsiLaptopBackend {
 }
 
 #[derive(Clone, Debug)]
+enum LgCommand {
+    Direct(Vec<Rgb8>),
+    Persistent {
+        mode: LgMode,
+        brightness: u8,
+        color: Option<Rgb8>,
+    },
+}
+
+#[derive(Debug)]
+struct LgBackend {
+    output: HidOutput<LG_REPORT_LEN>,
+    state: LgState,
+}
+
+#[derive(Debug)]
+enum LgBackendError {
+    Settings(LgInvalidSettings),
+    Output(ExactWriteError<HidTransportError>),
+}
+
+impl fmt::Display for LgBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings(error) => write!(f, "invalid LG monitor settings: {error}"),
+            Self::Output(error) => write!(f, "could not communicate with LG monitor: {error}"),
+        }
+    }
+}
+
+impl Error for LgBackendError {}
+
+impl ControllerBackend for LgBackend {
+    type Barrier = LgCommand;
+    type Error = LgBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        let transaction = LgDirectTransaction::new(&[color; LG_LED_COUNT], self.state)
+            .map_err(LgBackendError::Settings)?;
+        transaction
+            .apply(&mut self.output)
+            .map_err(LgBackendError::Output)?;
+        self.state = transaction.resulting_state();
+        Ok(())
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            LgCommand::Direct(colors) => {
+                let transaction = LgDirectTransaction::new(&colors, self.state)
+                    .map_err(LgBackendError::Settings)?;
+                transaction
+                    .apply(&mut self.output)
+                    .map_err(LgBackendError::Output)?;
+                self.state = transaction.resulting_state();
+            }
+            LgCommand::Persistent {
+                mode,
+                brightness,
+                color,
+            } => {
+                let transaction =
+                    LgPersistentModeTransaction::new(mode, brightness, color, self.state)
+                        .map_err(LgBackendError::Settings)?;
+                transaction
+                    .apply(&mut self.output)
+                    .map_err(LgBackendError::Output)?;
+                self.state = transaction.resulting_state();
+            }
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct SonyDs4Backend {
+    connection: SonyConnection,
+    output: HidOutput<SONY_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+struct SonyDs4BackendError(ExactWriteError<HidTransportError>);
+
+impl fmt::Display for SonyDs4BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "could not communicate with Sony DualShock 4: {}", self.0)
+    }
+}
+
+impl Error for SonyDs4BackendError {}
+
+impl ControllerBackend for SonyDs4Backend {
+    type Barrier = std::convert::Infallible;
+    type Error = SonyDs4BackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        SonyDs4Transaction::new(self.connection, color)
+            .apply(&mut self.output)
+            .map_err(SonyDs4BackendError)
+    }
+
+    fn apply_barrier(&mut self, barrier: Self::Barrier) -> Result<(), Self::Error> {
+        match barrier {}
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SonyDualSenseCommand {
+    mode: SonyDualSenseMode,
+    brightness: u8,
+    colors: [Rgb8; 6],
+}
+
+#[derive(Debug)]
+struct SonyDualSenseBackend {
+    connection: SonyConnection,
+    output: HidOutput<SONY_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+enum SonyDualSenseBackendError {
+    Settings(SonyInvalidSettings),
+    Output(ExactWriteError<HidTransportError>),
+}
+
+impl fmt::Display for SonyDualSenseBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings(error) => write!(f, "invalid Sony DualSense settings: {error}"),
+            Self::Output(error) => write!(f, "could not communicate with Sony DualSense: {error}"),
+        }
+    }
+}
+
+impl Error for SonyDualSenseBackendError {}
+
+impl ControllerBackend for SonyDualSenseBackend {
+    type Barrier = SonyDualSenseCommand;
+    type Error = SonyDualSenseBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        SonyDualSenseTransaction::new(self.connection, SonyDualSenseMode::Direct, 1, &[color; 6])
+            .map_err(SonyDualSenseBackendError::Settings)?
+            .apply(&mut self.output)
+            .map_err(SonyDualSenseBackendError::Output)
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        SonyDualSenseTransaction::new(
+            self.connection,
+            command.mode,
+            command.brightness,
+            &command.colors,
+        )
+        .map_err(SonyDualSenseBackendError::Settings)?
+        .apply(&mut self.output)
+        .map_err(SonyDualSenseBackendError::Output)
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LenovoCommand {
+    mode: LenovoMode,
+    brightness: u8,
+    speed: u8,
+    colors: [Rgb8; 2],
+}
+
+#[derive(Debug)]
+struct LenovoBackend {
+    output: HidOutput<LENOVO_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+enum LenovoBackendError {
+    Settings(LenovoInvalidSettings),
+    Output(HidTransportError),
+}
+
+impl fmt::Display for LenovoBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings(error) => write!(f, "invalid Lenovo motherboard settings: {error}"),
+            Self::Output(error) => {
+                write!(f, "could not communicate with Lenovo motherboard: {error}")
+            }
+        }
+    }
+}
+
+impl Error for LenovoBackendError {}
+
+impl ControllerBackend for LenovoBackend {
+    type Barrier = LenovoCommand;
+    type Error = LenovoBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        LenovoTransaction::new(LenovoMode::Static, 4, 1, &[color; 2])
+            .map_err(LenovoBackendError::Settings)?
+            .apply(&mut self.output)
+            .map_err(LenovoBackendError::Output)
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        LenovoTransaction::new(
+            command.mode,
+            command.brightness,
+            command.speed,
+            &command.colors,
+        )
+        .map_err(LenovoBackendError::Settings)?
+        .apply(&mut self.output)
+        .map_err(LenovoBackendError::Output)
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
 enum AocKeyboardCommand {
     Direct {
         brightness: u8,
@@ -6125,6 +19235,102 @@ impl ControllerBackend for InstantBackend {
     }
 }
 
+#[derive(Clone, Debug)]
+enum SrgbCommand {
+    PicoDirect {
+        channel: u8,
+        colors: Vec<Rgb8>,
+    },
+    V1Direct {
+        colors: Vec<Rgb8>,
+    },
+    V1Hardware {
+        mode: SrgbV1Mode,
+        color: Rgb8,
+        brightness: u8,
+        speed: u8,
+    },
+}
+
+impl SrgbCommand {
+    const fn kind(&self) -> SrgbDeviceKind {
+        match self {
+            Self::PicoDirect { .. } => SrgbDeviceKind::Pico,
+            Self::V1Direct { .. } | Self::V1Hardware { .. } => SrgbDeviceKind::LedControllerV1,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SrgbBackend {
+    output: HidOutput<SRGBMODS_REPORT_LEN>,
+    kind: SrgbDeviceKind,
+}
+
+#[derive(Debug)]
+enum SrgbBackendError {
+    Pico(SrgbPicoError),
+    V1Colors(SrgbInvalidColorCount),
+    Output(ExactWriteError<HidTransportError>),
+    WrongModel,
+    UnsupportedWholeColor,
+}
+
+impl fmt::Display for SrgbBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pico(error) => write!(f, "invalid SRGBmods Pico transaction: {error}"),
+            Self::V1Colors(error) => write!(f, "invalid SRGBmods V1 colors: {error}"),
+            Self::Output(error) => write!(f, "could not apply SRGBmods output: {error}"),
+            Self::WrongModel => f.write_str("SRGBmods command does not match the selected model"),
+            Self::UnsupportedWholeColor => {
+                f.write_str("SRGBmods configurable zones require explicit colors")
+            }
+        }
+    }
+}
+
+impl Error for SrgbBackendError {}
+
+impl ControllerBackend for SrgbBackend {
+    type Barrier = SrgbCommand;
+    type Error = SrgbBackendError;
+
+    fn apply_whole_color(&mut self, _color: Rgb8) -> Result<(), Self::Error> {
+        Err(SrgbBackendError::UnsupportedWholeColor)
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        if command.kind() != self.kind {
+            return Err(SrgbBackendError::WrongModel);
+        }
+        match command {
+            SrgbCommand::PicoDirect { channel, colors } => {
+                SrgbPicoDirectTransaction::new(channel, &colors)
+                    .map_err(SrgbBackendError::Pico)?
+                    .apply(&mut self.output)
+                    .map_err(SrgbBackendError::Output)
+            }
+            SrgbCommand::V1Direct { colors } => SrgbV1DirectTransaction::new(&colors)
+                .map_err(SrgbBackendError::V1Colors)?
+                .apply(&mut self.output)
+                .map_err(SrgbBackendError::Output),
+            SrgbCommand::V1Hardware {
+                mode,
+                color,
+                brightness,
+                speed,
+            } => V1HardwareTransaction::new(mode, speed, brightness, color)
+                .apply(&mut self.output)
+                .map_err(SrgbBackendError::Output),
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct AocMouseBackend {
     output: HidOutput<AOC_MOUSE_REPORT_LEN>,
@@ -6445,6 +19651,50 @@ fn parse_rgb_colors(inputs: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
     inputs.iter().map(|input| parse_rgb(input)).collect()
 }
 
+fn parse_dmx_device_fields(fields: &[&str]) -> Result<DmxDevice, Box<dyn Error>> {
+    if fields.len() != 7 {
+        return Err("DMX device settings must be NAME|PORT|KEEPALIVE_MS|R|G|B|BRIGHTNESS".into());
+    }
+    if fields[0].is_empty() || fields[1].is_empty() {
+        return Err("DMX device name and port must not be empty".into());
+    }
+    Ok(DmxDevice {
+        name: fields[0].to_owned(),
+        port: fields[1].to_owned(),
+        keepalive_time_ms: fields[2].parse()?,
+        red_channel: fields[3].parse()?,
+        green_channel: fields[4].parse()?,
+        blue_channel: fields[5].parse()?,
+        brightness_channel: fields[6].parse()?,
+    })
+}
+
+fn parse_dmx_probe_specs(inputs: &[String]) -> Result<Vec<DmxDevice>, Box<dyn Error>> {
+    inputs
+        .iter()
+        .map(|input| {
+            let fields = input.split('|').collect::<Vec<_>>();
+            parse_dmx_device_fields(&fields)
+        })
+        .collect()
+}
+
+fn parse_dmx_write_specs(inputs: &[String]) -> Result<(Vec<DmxDevice>, Vec<Rgb8>), Box<dyn Error>> {
+    let mut devices = Vec::with_capacity(inputs.len());
+    let mut colors = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let fields = input.split('|').collect::<Vec<_>>();
+        if fields.len() != 8 {
+            return Err(
+                "DMX write settings must be NAME|PORT|KEEPALIVE_MS|R|G|B|BRIGHTNESS|RRGGBB".into(),
+            );
+        }
+        devices.push(parse_dmx_device_fields(&fields[..7])?);
+        colors.push(parse_rgb(fields[7])?);
+    }
+    Ok((devices, colors))
+}
+
 fn parse_aoc_keyboard_mode(input: &str) -> Result<AocKeyboardMode, Box<dyn Error>> {
     match input {
         "static" => Ok(AocKeyboardMode::Static),
@@ -6588,6 +19838,25 @@ fn parse_tecknet_mode(input: &str) -> Result<TecknetMode, Box<dyn Error>> {
         "off" => Ok(TecknetMode::Off),
         "breathing" => Ok(TecknetMode::Breathing),
         _ => Err("Tecknet mode must be direct, off, or breathing".into()),
+    }
+}
+
+fn parse_trust_gxt114_mode(input: &str) -> Result<Gxt114Mode, Box<dyn Error>> {
+    match input {
+        "static" => Ok(Gxt114Mode::Static),
+        "breathing" => Ok(Gxt114Mode::Breathing),
+        "blink" => Ok(Gxt114Mode::Blink),
+        _ => Err("Trust GXT 114 mode must be static, breathing, or blink".into()),
+    }
+}
+
+fn parse_trust_gxt180_mode(input: &str) -> Result<Gxt180Mode, Box<dyn Error>> {
+    match input {
+        "static" => Ok(Gxt180Mode::Static),
+        "breathing" => Ok(Gxt180Mode::Breathing),
+        "color-shift" => Ok(Gxt180Mode::ColorShift),
+        "off" => Ok(Gxt180Mode::Off),
+        _ => Err("Trust GXT 180 mode must be static, breathing, color-shift, or off".into()),
     }
 }
 
@@ -6758,6 +20027,75 @@ fn parse_aorus_case_mode(input: &str) -> Result<AorusCaseMode, Box<dyn Error>> {
     }
 }
 
+fn parse_atc800_target(input: &str) -> Result<Atc800Target, Box<dyn Error>> {
+    match input {
+        "fan" | "fans" => Ok(Atc800Target::Fans),
+        "top" => Ok(Atc800Target::Top),
+        "both" => Ok(Atc800Target::Both),
+        _ => Err("ATC800 target must be fan, top, or both".into()),
+    }
+}
+
+fn parse_atc800_mode(input: &str) -> Result<Atc800Mode, Box<dyn Error>> {
+    match input {
+        "off" => Ok(Atc800Mode::Off),
+        "custom" => Ok(Atc800Mode::Custom),
+        "breathing" => Ok(Atc800Mode::Breathing),
+        "spectrum-cycle" => Ok(Atc800Mode::SpectrumCycle),
+        "flashing" => Ok(Atc800Mode::Flashing),
+        "double-flashing" => Ok(Atc800Mode::DoubleFlashing),
+        "gradient" => Ok(Atc800Mode::Gradient),
+        "color-shift" => Ok(Atc800Mode::ColorShift),
+        "rainbow-wave" => Ok(Atc800Mode::RainbowWave),
+        "radiate" => Ok(Atc800Mode::Radiate),
+        "rainbow-loop" => Ok(Atc800Mode::RainbowLoop),
+        "tricolor" => Ok(Atc800Mode::Tricolor),
+        _ => Err("unknown Gigabyte AORUS ATC800 mode".into()),
+    }
+}
+
+fn parse_castor3_mode(input: &str) -> Result<Castor3Mode, Box<dyn Error>> {
+    match input {
+        "off" => Ok(Castor3Mode::Off),
+        "static" => Ok(Castor3Mode::Static),
+        "pulse" => Ok(Castor3Mode::Pulse),
+        "spectrum-cycle" => Ok(Castor3Mode::SpectrumCycle),
+        "flash" => Ok(Castor3Mode::Flash),
+        "double-flash" => Ok(Castor3Mode::DoubleFlash),
+        "gradient" => Ok(Castor3Mode::Gradient),
+        "color-shift" => Ok(Castor3Mode::ColorShift),
+        "wave" => Ok(Castor3Mode::Wave),
+        "rainbow" => Ok(Castor3Mode::Rainbow),
+        "tri-color" => Ok(Castor3Mode::TriColor),
+        "spin" => Ok(Castor3Mode::Spin),
+        "switch" => Ok(Castor3Mode::Switch),
+        _ => Err("unknown Gigabyte Castor3 mode".into()),
+    }
+}
+
+fn parse_realtek_mode(input: &str) -> Result<RealtekMode, Box<dyn Error>> {
+    match input {
+        "direct" => Ok(RealtekMode::Direct),
+        "static" => Ok(RealtekMode::Static),
+        "blink" => Ok(RealtekMode::Blink),
+        "breathing" => Ok(RealtekMode::Breathing),
+        "spectrum" => Ok(RealtekMode::Spectrum),
+        "scroll" => Ok(RealtekMode::Scroll),
+        "rainbow-scroll" => Ok(RealtekMode::RainbowScroll),
+        "running-water" => Ok(RealtekMode::RunningWater),
+        "sliding" => Ok(RealtekMode::Sliding),
+        "wide-sliding" => Ok(RealtekMode::WideSliding),
+        "rainbow-sliding" => Ok(RealtekMode::RainbowSliding),
+        "rainbow-fade-sliding" => Ok(RealtekMode::RainbowFadeSliding),
+        "newton-cradle" => Ok(RealtekMode::NewtonCradle),
+        "meteor" => Ok(RealtekMode::Meteor),
+        "zigzag" => Ok(RealtekMode::ZigZag),
+        "starry-night" => Ok(RealtekMode::StarryNight),
+        "stack" => Ok(RealtekMode::Stack),
+        _ => Err("unknown Realtek RTL9209 ARGB mode".into()),
+    }
+}
+
 fn parse_clevo_mode(input: &str) -> Result<ClevoMode, Box<dyn Error>> {
     match input {
         "direct" => Ok(ClevoMode::Direct),
@@ -6769,6 +20107,37 @@ fn parse_clevo_mode(input: &str) -> Result<ClevoMode, Box<dyn Error>> {
         "off" => Ok(ClevoMode::Off),
         _ => Err("unknown CLEVO Lightbar mode".into()),
     }
+}
+
+fn parse_cryorig_mode(input: &str) -> Result<CryorigMode, Box<dyn Error>> {
+    match input {
+        "fading" => Ok(CryorigMode::Fading),
+        "rainbow-wave" => Ok(CryorigMode::RainbowWave),
+        "marquee" => Ok(CryorigMode::Marquee),
+        "cover-marquee" => Ok(CryorigMode::CoverMarquee),
+        "alternating" => Ok(CryorigMode::Alternating),
+        "breathing" => Ok(CryorigMode::Breathing),
+        "pulsing" => Ok(CryorigMode::Pulsing),
+        _ => Err("unknown CRYORIG H7 Quad Lumi effect mode".into()),
+    }
+}
+
+fn parse_cryorig_direction(input: &str) -> Result<CryorigDirection, Box<dyn Error>> {
+    match input {
+        "right" => Ok(CryorigDirection::Right),
+        "left" => Ok(CryorigDirection::Left),
+        _ => Err("CRYORIG direction must be right or left".into()),
+    }
+}
+
+fn print_cryorig_usage() {
+    eprintln!(
+        "  openrustygb probe-cryorig-h7-quad-lumi\n  \
+         openrustygb set-cryorig-h7-quad-lumi --confirm-reversible-write <10 RRGGBB colors>\n  \
+         openrustygb set-cryorig-effect --confirm-reversible-write \
+         <logo|underglow|all> <fading|rainbow-wave|marquee|cover-marquee|alternating|breathing|pulsing> \
+         <speed 0..4> <right|left> [RRGGBB...]"
+    );
 }
 
 fn parse_ek_mode(input: &str) -> Result<EkMode, Box<dyn Error>> {
@@ -6850,11 +20219,60 @@ fn parse_wushi_direction(input: &str) -> Result<WushiDirection, Box<dyn Error>> 
     }
 }
 
+fn parse_hyperx_dart_mode(input: &str) -> Result<HyperXMouseDartMode, Box<dyn Error>> {
+    match input {
+        "direct" => Ok(HyperXMouseDartMode::Direct),
+        "breathing" => Ok(HyperXMouseDartMode::Breathing),
+        "spectrum-cycle" => Ok(HyperXMouseDartMode::SpectrumCycle),
+        "reactive" => Ok(HyperXMouseDartMode::Reactive),
+        _ => Err(
+            "HyperX Pulsefire Dart mode must be direct, breathing, spectrum-cycle, or reactive"
+                .into(),
+        ),
+    }
+}
+
+fn parse_viewsonic_qg_mode(input: &str) -> Result<ViewSonicQgMode, Box<dyn Error>> {
+    match input {
+        "off" => Ok(ViewSonicQgMode::Off),
+        "custom" => Ok(ViewSonicQgMode::Static),
+        "rainbow-wave" => Ok(ViewSonicQgMode::Rainbow),
+        "breathing" => Ok(ViewSonicQgMode::Breathing),
+        "waterfall" => Ok(ViewSonicQgMode::Waterfall),
+        "elite" => Ok(ViewSonicQgMode::Elite),
+        _ => Err("unknown ViewSonic QG mode".into()),
+    }
+}
+
+fn parse_viewsonic_qc_mode(input: &str) -> Result<ViewSonicQcMode, Box<dyn Error>> {
+    match input {
+        "off" => Ok(ViewSonicQcMode::Off),
+        "static" => Ok(ViewSonicQcMode::Static),
+        "breathing" => Ok(ViewSonicQcMode::Breathing),
+        "rainbow" => Ok(ViewSonicQcMode::Rainbow),
+        "warp-speed" => Ok(ViewSonicQcMode::WarpSpeed),
+        "stack" => Ok(ViewSonicQcMode::Stack),
+        _ => Err("unknown ViewSonic QC mode".into()),
+    }
+}
+
 fn parse_aoc_direction(input: &str) -> Result<AocDirection, Box<dyn Error>> {
     match input {
         "cw" => Ok(AocDirection::Clockwise),
         "ccw" => Ok(AocDirection::CounterClockwise),
         _ => Err("AOC direction must be cw or ccw".into()),
+    }
+}
+
+fn parse_srgbmods_v1_mode(input: &str) -> Result<SrgbV1Mode, Box<dyn Error>> {
+    match input {
+        "rainbow-wave" => Ok(SrgbV1Mode::RainbowWave),
+        "breathing-random" => Ok(SrgbV1Mode::BreathingRandom),
+        "static" => Ok(SrgbV1Mode::Static),
+        "breathing" => Ok(SrgbV1Mode::BreathingSpecific),
+        _ => Err(
+            "SRGBmods V1 mode must be rainbow-wave, breathing-random, breathing, or static".into(),
+        ),
     }
 }
 
@@ -6864,15 +20282,8598 @@ fn parse_u8_decimal(input: &str, field: &str) -> Result<u8, Box<dyn Error>> {
         .map_err(|_| format!("{field} must be a decimal number from 0 through 255").into())
 }
 
+fn parse_u16_decimal(input: &str, field: &str) -> Result<u16, Box<dyn Error>> {
+    input
+        .parse()
+        .map_err(|_| format!("{field} must be a decimal number from 0 through 65535").into())
+}
+
 fn parse_u32_decimal(input: &str, field: &str) -> Result<u32, Box<dyn Error>> {
     input
         .parse()
         .map_err(|_| format!("{field} must be a decimal number from 0 through 4294967295").into())
 }
 
+fn parse_cougar_keyboard_mode(value: &str) -> Result<CougarKeyboardMode, Box<dyn Error>> {
+    Ok(match value {
+        "static" => CougarKeyboardMode::Static,
+        "breathing" => CougarKeyboardMode::Breathing,
+        "spectrum-cycle" => CougarKeyboardMode::SpectrumCycle,
+        "reactive" => CougarKeyboardMode::Reactive,
+        "wave" => CougarKeyboardMode::Wave,
+        "ripple" => CougarKeyboardMode::Ripple,
+        "star" => CougarKeyboardMode::Star,
+        "scan" => CougarKeyboardMode::Scan,
+        "rhythm" => CougarKeyboardMode::Rhythm,
+        "rain" => CougarKeyboardMode::Rain,
+        "snake" => CougarKeyboardMode::Snake,
+        "off" => CougarKeyboardMode::Off,
+        _ => return Err(format!("unsupported Cougar keyboard mode: {value}").into()),
+    })
+}
+
+fn parse_cougar_keyboard_direction(value: &str) -> Result<CougarKeyboardDirection, Box<dyn Error>> {
+    Ok(match value {
+        "left" => CougarKeyboardDirection::Left,
+        "right" => CougarKeyboardDirection::Right,
+        "up" => CougarKeyboardDirection::Up,
+        "down" => CougarKeyboardDirection::Down,
+        "horizontal" => CougarKeyboardDirection::Horizontal,
+        "vertical" => CougarKeyboardDirection::Vertical,
+        _ => return Err(format!("unsupported Cougar keyboard direction: {value}").into()),
+    })
+}
+
+fn parse_cougar_revenger_mode(value: &str) -> Result<CougarRevengerMode, Box<dyn Error>> {
+    Ok(match value {
+        "breathing" => CougarRevengerMode::Breathing,
+        "swift" => CougarRevengerMode::Swift,
+        "flow-left" => CougarRevengerMode::FlowLeft,
+        "flow-right" => CougarRevengerMode::FlowRight,
+        _ => return Err(format!("unsupported Cougar Revenger ST mode: {value}").into()),
+    })
+}
+
+#[derive(Clone, Debug)]
+enum CougarKeyboardCommand {
+    Direct(Vec<Rgb8>),
+    Mode {
+        mode: CougarKeyboardMode,
+        speed: u8,
+        brightness: u8,
+        direction: CougarKeyboardDirection,
+        color: Rgb8,
+        random: bool,
+        save: bool,
+    },
+}
+
+#[derive(Debug)]
+struct CougarKeyboardBackend {
+    output: HidOutput<COUGAR_KEYBOARD_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+struct CougarBackendError(String);
+
+impl fmt::Display for CougarBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for CougarBackendError {}
+
+impl ControllerBackend for CougarKeyboardBackend {
+    type Barrier = CougarKeyboardCommand;
+    type Error = CougarBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        CougarKeyboardDirectTransaction::new(&vec![color; COUGAR_KEYBOARD_LED_COUNT])
+            .map_err(|actual| {
+                CougarBackendError(format!("invalid Cougar keyboard color count: {actual}"))
+            })?
+            .apply(&mut self.output)
+            .map_err(|error| CougarBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            CougarKeyboardCommand::Direct(colors) => CougarKeyboardDirectTransaction::new(&colors)
+                .map_err(|actual| {
+                    CougarBackendError(format!("invalid Cougar keyboard color count: {actual}"))
+                })?
+                .apply(&mut self.output)
+                .map_err(|error| CougarBackendError(error.to_string())),
+            CougarKeyboardCommand::Mode {
+                mode,
+                speed,
+                brightness,
+                direction,
+                color,
+                random,
+                save,
+            } => {
+                if save {
+                    CougarKeyboardSaveTransaction::new(
+                        mode, speed, brightness, direction, color, random,
+                    )
+                    .map_err(|error| CougarBackendError(error.to_string()))?
+                    .apply(&mut self.output)
+                    .map_err(|error| CougarBackendError(error.to_string()))
+                } else {
+                    CougarKeyboardModeTransaction::new(
+                        mode, speed, brightness, direction, color, random,
+                    )
+                    .map_err(|error| CougarBackendError(error.to_string()))?
+                    .apply(&mut self.output)
+                    .map_err(|error| CougarBackendError(error.to_string()))
+                }
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn set_cougar_keyboard(command: CougarKeyboardCommand) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| COUGAR_KEYBOARD_MATCH.matches(endpoint));
+    let endpoint = exact.next().ok_or("Cougar 700K EVO endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Cougar 700K EVO endpoint found; refusing to choose".into());
+    }
+    let output =
+        HidOutput::<COUGAR_KEYBOARD_REPORT_LEN>::open_matching(&endpoint, COUGAR_KEYBOARD_MATCH)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(53).expect("fifty-three is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, CougarKeyboardBackend { output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("Cougar keyboard command was unexpectedly superseded".into())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CougarRevengerCommand {
+    Direct {
+        colors: [Rgb8; 3],
+        brightness: u8,
+    },
+    Off,
+    Mode {
+        mode: CougarRevengerMode,
+        colors: [Rgb8; 7],
+        brightness: u8,
+        speed: u8,
+    },
+}
+
+#[derive(Debug)]
+struct CougarRevengerBackend {
+    output: HidOutput<COUGAR_REVENGER_REPORT_LEN>,
+}
+
+impl CougarRevengerBackend {
+    fn initialize(
+        mut output: HidOutput<COUGAR_REVENGER_REPORT_LEN>,
+    ) -> Result<Self, Box<dyn Error>> {
+        CougarRevengerInitialization::default().apply(&mut output)?;
+        Ok(Self { output })
+    }
+}
+
+impl ControllerBackend for CougarRevengerBackend {
+    type Barrier = CougarRevengerCommand;
+    type Error = CougarBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        CougarRevengerDirectTransaction::new([color; 3], 255)
+            .apply(&mut self.output)
+            .map_err(|error| CougarBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            CougarRevengerCommand::Direct { colors, brightness } => {
+                CougarRevengerDirectTransaction::new(colors, brightness)
+                    .apply(&mut self.output)
+                    .map_err(|error| CougarBackendError(error.to_string()))
+            }
+            CougarRevengerCommand::Off => CougarRevengerOffTransaction::default()
+                .apply(&mut self.output)
+                .map_err(|error| CougarBackendError(error.to_string())),
+            CougarRevengerCommand::Mode {
+                mode,
+                colors,
+                brightness,
+                speed,
+            } => CougarRevengerModeTransaction::new(mode, colors, brightness, speed)
+                .map_err(|error| CougarBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| CougarBackendError(error.to_string())),
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn set_cougar_revenger(command: CougarRevengerCommand) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| COUGAR_REVENGER_MATCH.matches(endpoint));
+    let endpoint = exact
+        .next()
+        .ok_or("Cougar Revenger ST endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Cougar Revenger ST endpoint found; refusing to choose".into());
+    }
+    let output =
+        HidOutput::<COUGAR_REVENGER_REPORT_LEN>::open_matching(&endpoint, COUGAR_REVENGER_MATCH)?;
+    let backend = CougarRevengerBackend::initialize(output)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(54).expect("fifty-four is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, backend, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("Cougar Revenger ST command was unexpectedly superseded".into())
+        }
+    }
+}
+
+fn print_cougar_usage() {
+    eprintln!(
+        "  openrustygb probe-cougar\n  \
+         openrustygb set-cougar-keyboard-direct --confirm-reversible-write <113-RRGGBB-colors>\n  \
+         openrustygb set-cougar-keyboard-mode --confirm-reversible-write <static|breathing|spectrum-cycle|reactive|wave|ripple|star|scan|rhythm|rain|snake|off> <speed> <brightness-0-100> <left|right|up|down|horizontal|vertical> <random|RRGGBB>\n  \
+         openrustygb save-cougar-keyboard-mode --confirm-persistent-write <mode> <speed> <brightness-0-100> <direction> RRGGBB\n  \
+         openrustygb set-cougar-revenger-direct --confirm-reversible-write <brightness-0-255> <BOTTOM> <WHEEL> <LOGO>\n  \
+         openrustygb set-cougar-revenger-mode --confirm-reversible-write <breathing|swift|flow-left|flow-right> <brightness-0-255> <speed> <7-RRGGBB-colors>"
+    );
+}
+
+fn probe_riing() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_riing(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact supported Thermaltake Riing endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found Thermaltake Riing {:?} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.protocol,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_dmx(devices: &[DmxDevice], colors: &[Rgb8], brightness: u8) -> Result<(), Box<dyn Error>> {
+    let bytes = build_dmx_frame::<SerialTransportError>(devices, colors, brightness)?;
+    let port_name = devices
+        .first()
+        .ok_or("DMX device list must not be empty")?
+        .port
+        .clone();
+    let config = SerialConfig::new(DMX_BAUD_RATE).with_stop_bits(StopBits::Two);
+    let mut output = NamedSerialConnection::open(&port_name, config)?;
+    prepare_dmx_port(&mut output)?;
+    apply_dmx_frame(&mut output, &bytes)?;
+    println!("Applied one reversible 513-byte OpenDMX frame to {port_name}.");
+    Ok(())
+}
+
+fn parse_riing_protocol(value: &str) -> Result<RiingProtocol, Box<dyn Error>> {
+    Ok(match value {
+        "legacy" => RiingProtocol::Legacy,
+        "quad" => RiingProtocol::Quad,
+        "trio" => RiingProtocol::Trio,
+        _ => {
+            return Err(format!(
+                "Thermaltake Riing protocol must be legacy, quad, or trio; got {value}"
+            )
+            .into());
+        }
+    })
+}
+
+fn parse_riing_legacy_mode(value: &str) -> Result<RiingLegacyMode, Box<dyn Error>> {
+    Ok(match value {
+        "direct" => RiingLegacyMode::Direct,
+        "static" => RiingLegacyMode::Static,
+        "flow" => RiingLegacyMode::Flow,
+        "spectrum" => RiingLegacyMode::Spectrum,
+        "ripple" => RiingLegacyMode::Ripple,
+        "blink" => RiingLegacyMode::Blink,
+        "pulse" => RiingLegacyMode::Pulse,
+        "wave" => RiingLegacyMode::Wave,
+        _ => return Err(format!("unknown Thermaltake Riing legacy mode {value}").into()),
+    })
+}
+
+fn parse_riing_channel(value: &str) -> Result<usize, Box<dyn Error>> {
+    let channel = value.parse::<usize>()?;
+    if !(1..=RIING_CHANNELS).contains(&channel) {
+        return Err(format!(
+            "Thermaltake Riing channel must be 1..={RIING_CHANNELS}, got {channel}"
+        )
+        .into());
+    }
+    Ok(channel - 1)
+}
+
+fn find_riing_endpoint(
+    protocol: RiingProtocol,
+) -> Result<
+    (
+        openrustygb_driver_api::HidEndpointInfo,
+        openrustygb_driver_thermaltake_riing::Model,
+    ),
+    Box<dyn Error>,
+> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter_map(|endpoint| {
+        match_riing(&endpoint)
+            .filter(|model| model.protocol == protocol)
+            .map(|model| (endpoint, model))
+    });
+    let found = exact
+        .next()
+        .ok_or("exact supported Thermaltake Riing endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one matching Thermaltake Riing endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(found)
+}
+
+fn set_riing_legacy(
+    channel: usize,
+    mode: RiingLegacyMode,
+    speed: u8,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let settings = RiingLegacySettings { mode, speed };
+    riing_legacy_report(channel, settings, colors)?;
+    let (endpoint, model) = find_riing_endpoint(RiingProtocol::Legacy)?;
+    let mut io = HidOutput::<RIING_LEGACY_REPORT_LEN>::open_matching(
+        &endpoint,
+        riing_matcher(model.product_id),
+    )?;
+    initialize_riing::<RIING_LEGACY_REPORT_LEN, _, _>(&mut io, RIING_LEGACY_TIMEOUT_MS)?;
+    apply_riing_legacy(&mut io, channel, settings, colors)?;
+    println!("Applied one guarded reversible Thermaltake Riing legacy channel transaction.");
+    Ok(())
+}
+
+fn set_riing_quad(channel: usize, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    riing_quad_report(channel, colors)?;
+    let (endpoint, model) = find_riing_endpoint(RiingProtocol::Quad)?;
+    let mut io = HidOutput::<RIING_QUAD_REPORT_LEN>::open_matching(
+        &endpoint,
+        riing_matcher(model.product_id),
+    )?;
+    initialize_riing::<RIING_QUAD_REPORT_LEN, _, _>(&mut io, RIING_QUAD_TRIO_TIMEOUT_MS)?;
+    let _ = apply_riing_quad(&mut io, channel, colors)?;
+    println!(
+        "Applied one guarded reversible Thermaltake Riing Quad channel transaction; long-lived runtimes must refresh it every 3 seconds."
+    );
+    Ok(())
+}
+
+fn set_riing_trio(channel: usize, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    riing_trio_reports(channel, colors)?;
+    let (endpoint, model) = find_riing_endpoint(RiingProtocol::Trio)?;
+    let mut io = HidOutput::<RIING_TRIO_REPORT_LEN>::open_matching(
+        &endpoint,
+        riing_matcher(model.product_id),
+    )?;
+    initialize_riing::<RIING_TRIO_REPORT_LEN, _, _>(&mut io, RIING_QUAD_TRIO_TIMEOUT_MS)?;
+    apply_riing_trio(&mut io, channel, colors)?;
+    println!("Applied one guarded reversible Thermaltake Riing Trio channel transaction.");
+    Ok(())
+}
+
+fn dispatch_riing_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [
+            command,
+            confirmation,
+            protocol,
+            channel,
+            mode,
+            speed,
+            colors @ ..,
+        ] if command == "set-thermaltake-riing"
+            && confirmation == "--confirm-reversible-write"
+            && protocol == "legacy" =>
+        {
+            set_riing_legacy(
+                parse_riing_channel(channel)?,
+                parse_riing_legacy_mode(mode)?,
+                parse_u8_decimal(speed, "speed")?,
+                &parse_rgb_colors(colors)?,
+            )?;
+            Ok(true)
+        }
+        [command, confirmation, protocol, channel, colors @ ..]
+            if command == "set-thermaltake-riing"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            match parse_riing_protocol(protocol)? {
+                RiingProtocol::Quad => {
+                    set_riing_quad(parse_riing_channel(channel)?, &parse_rgb_colors(colors)?)?;
+                }
+                RiingProtocol::Trio => {
+                    set_riing_trio(parse_riing_channel(channel)?, &parse_rgb_colors(colors)?)?;
+                }
+                RiingProtocol::Legacy => {
+                    return Err("legacy Riing requires <mode> <speed> before colors".into());
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_riing_usage() {
+    eprintln!(
+        "  openrustygb probe-thermaltake-riing\n  \
+         openrustygb set-thermaltake-riing --confirm-reversible-write legacy <channel-1-5> \
+         <direct|static|flow|spectrum|ripple|blink|pulse|wave> <speed-0-3> <0..20-RRGGBB-colors>\n  \
+         openrustygb set-thermaltake-riing --confirm-reversible-write quad <channel-1-5> <0..60-RRGGBB-colors>\n  \
+         openrustygb set-thermaltake-riing --confirm-reversible-write trio <channel-1-5> <1..54-RRGGBB-colors>"
+    );
+}
+
+fn print_dmx_usage() {
+    eprintln!(
+        "  openrustygb probe-dmx <\"NAME|PORT|KEEPALIVE_MS|R|G|B|BRIGHTNESS\">...\n  \
+         openrustygb set-dmx --confirm-reversible-write <BRIGHTNESS-0-255> \
+         <\"NAME|PORT|KEEPALIVE_MS|R|G|B|BRIGHTNESS|RRGGBB\">..."
+    );
+}
+
+fn print_drgb_usage() {
+    eprintln!(
+        "  openrustygb probe-drgb\n  \
+         openrustygb set-drgb --confirm-reversible-write <VID:PID-hex> \
+         <zone-led-counts-comma-separated> <RRGGBB...>"
+    );
+}
+fn probe_mintaka() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_mintaka(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No VSG Mintaka endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found VSG Mintaka endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn parse_mintaka_mode(value: &str) -> Result<MintakaMode, Box<dyn Error>> {
+    Ok(match value {
+        "static" => MintakaMode::Static,
+        "keystroke-light-up" => MintakaMode::KeystrokeLightUp,
+        "keystroke-dim" => MintakaMode::KeystrokeDim,
+        "sparkle" => MintakaMode::Sparkle,
+        "rain" => MintakaMode::Rain,
+        "random-colors" => MintakaMode::RandomColors,
+        "breathing" => MintakaMode::Breathing,
+        "spectrum-cycle" => MintakaMode::SpectrumCycle,
+        "ring-gradient" => MintakaMode::RingGradient,
+        "vertical-gradient" => MintakaMode::VerticalGradient,
+        "horizontal-gradient-wave" => MintakaMode::HorizontalGradientWave,
+        "around-edges" => MintakaMode::AroundEdges,
+        "keystroke-horizontal-lines" => MintakaMode::KeystrokeHorizontalLines,
+        "keystroke-tilted-lines" => MintakaMode::KeystrokeTiltedLines,
+        "keystroke-ripples" => MintakaMode::KeystrokeRipples,
+        "sequence" => MintakaMode::Sequence,
+        "wave-line" => MintakaMode::WaveLine,
+        "tilted-lines" => MintakaMode::TiltedLines,
+        "back-and-forth" => MintakaMode::BackAndForth,
+        "off" => MintakaMode::Off,
+        _ => return Err(format!("unsupported Mintaka mode: {value}").into()),
+    })
+}
+
+fn find_mintaka_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_mintaka);
+    let endpoint = exact.next().ok_or("exact VSG Mintaka endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one VSG Mintaka endpoint found; refusing to choose".into());
+    }
+    Ok(endpoint)
+}
+
+fn mintaka_states(
+    active_mode: MintakaMode,
+    brightness: u8,
+    speed: u8,
+    direction: u8,
+    color: Rgb8,
+    random: bool,
+) -> Result<([MintakaModeState; 21], usize), Box<dyn Error>> {
+    if brightness > MINTAKA_BRIGHTNESS_MAX {
+        return Err(format!("Mintaka brightness must be 0..={MINTAKA_BRIGHTNESS_MAX}").into());
+    }
+    let mut states = MINTAKA_ALL_MODES.map(MintakaModeState::defaults);
+    let active = MINTAKA_ALL_MODES
+        .iter()
+        .position(|mode| *mode == active_mode)
+        .ok_or("Mintaka mode missing")?;
+    states[active] = MintakaModeState {
+        mode: active_mode,
+        color,
+        random,
+        brightness,
+        speed,
+        direction,
+    };
+    Ok((states, active))
+}
+
+fn set_mintaka(
+    mode: MintakaMode,
+    brightness: u8,
+    speed: u8,
+    direction: u8,
+    color: Rgb8,
+    random: bool,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_mintaka_endpoint()?;
+    let (states, active) = mintaka_states(mode, brightness, speed, direction, color, random)?;
+    let transaction = MintakaTransaction::new(&states, active, colors)?;
+    let mut io = HidOutput::<MINTAKA_REPORT_LEN>::open_matching(&endpoint, MINTAKA_MATCH)?;
+    transaction.apply(&mut io)?;
+    println!("Applied one guarded persistent VSG Mintaka effect-page transaction.");
+    Ok(())
+}
+
+fn dispatch_mintaka_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-mintaka-custom" && confirmation == "--confirm-persistent-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != MINTAKA_LED_COUNT {
+                return Err(format!(
+                    "Mintaka Custom requires {MINTAKA_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_mintaka(
+                MintakaMode::Custom,
+                parse_u8_decimal(brightness, "brightness")?,
+                0,
+                0,
+                Rgb8::BLACK,
+                false,
+                &colors,
+            )?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            color,
+        ] if command == "set-mintaka-mode" && confirmation == "--confirm-persistent-write" => {
+            let (random, color) = if color == "random" {
+                (true, Rgb8::BLACK)
+            } else {
+                (false, parse_rgb(color)?)
+            };
+            set_mintaka(
+                parse_mintaka_mode(mode)?,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                parse_u8_decimal(direction, "direction")?,
+                color,
+                random,
+                &[Rgb8::BLACK; MINTAKA_LED_COUNT],
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn probe_mnt() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_mnt(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No MNT Reform keyboard endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} HID endpoint {:04X}:{:04X} interface {} usage {:04X}:{:04X}.",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_mnt(model: MntModel, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_mnt(endpoint) == Some(model));
+    let endpoint = exact
+        .next()
+        .ok_or("exact MNT keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one exact MNT keyboard endpoint found; refusing to choose".into());
+    }
+    match model {
+        MntModel::Reform => {
+            let mut out =
+                HidOutput::<MNT_REFORM_REPORT_LEN>::open_matching(&endpoint, MNT_REFORM_MATCH)?;
+            apply_mnt_reform(&mut out, colors)?;
+        }
+        MntModel::PocketReform => {
+            let mut out =
+                HidOutput::<MNT_POCKET_REPORT_LEN>::open_matching(&endpoint, MNT_POCKET_MATCH)?;
+            apply_mnt_pocket(&mut out, colors)?;
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_mnt_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, model, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-mnt-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let model = match model.as_str() {
+        "reform" => MntModel::Reform,
+        "pocket" => MntModel::PocketReform,
+        _ => return Err("MNT model must be reform or pocket".into()),
+    };
+    let colors = parse_rgb_colors(colors)?;
+    if colors.len() != model.led_count() {
+        return Err(format!(
+            "{} requires exactly {} colors, got {}",
+            model.name(),
+            model.led_count(),
+            colors.len()
+        )
+        .into());
+    }
+    set_mnt(model, &colors)?;
+    Ok(true)
+}
+
+fn print_mnt_usage() {
+    eprintln!(
+        "  openrustygb probe-mnt-keyboard\n  openrustygb set-mnt-keyboard --confirm-reversible-write <reform|pocket> <RRGGBB...>"
+    );
+}
+fn print_mintaka_usage() {
+    eprintln!(
+        "  openrustygb probe-mintaka-keyboard\n  openrustygb set-mintaka-custom --confirm-persistent-write <brightness-0-15> <62-RRGGBB-colors>\n  openrustygb set-mintaka-mode --confirm-persistent-write <mode> <brightness-0-15> <speed-0-15> <direction-0-3> <random|RRGGBB>"
+    );
+}
+fn parse_fnatic_model(value: &str) -> Result<FnaticModel, Box<dyn Error>> {
+    match value.to_ascii_lowercase().as_str() {
+        "streak" | "full" => Ok(FnaticModel::Streak),
+        "mini" | "ministreak" => Ok(FnaticModel::MiniStreak),
+        "streak65" | "65" => Ok(FnaticModel::Streak65),
+        _ => Err(format!("unknown Fnatic Streak model: {value}").into()),
+    }
+}
+
+fn parse_fnatic_mode(value: &str) -> Result<FnaticMode, Box<dyn Error>> {
+    match value.to_ascii_lowercase().replace(['-', '_'], " ").as_str() {
+        "pulse" => Ok(FnaticMode::Pulse),
+        "wave" => Ok(FnaticMode::Wave),
+        "reactive" => Ok(FnaticMode::Reactive),
+        "reactive ripple" => Ok(FnaticMode::ReactiveRipple),
+        "rain" => Ok(FnaticMode::Rain),
+        "spectrum" | "spectrum cycle" | "fade" => Ok(FnaticMode::SpectrumCycle),
+        "rainbow gradient" | "gradient" => Ok(FnaticMode::RainbowGradient),
+        _ => Err(format!("unknown Fnatic Streak mode: {value}").into()),
+    }
+}
+
+fn parse_fnatic_direction(value: &str) -> Result<FnaticDirection, Box<dyn Error>> {
+    match value.to_ascii_lowercase().as_str() {
+        "right" => Ok(FnaticDirection::Right),
+        "left" => Ok(FnaticDirection::Left),
+        "down" => Ok(FnaticDirection::Down),
+        "up" => Ok(FnaticDirection::Up),
+        _ => Err(format!("unknown Fnatic Streak direction: {value}").into()),
+    }
+}
+
+fn probe_fnatic() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_fnatic(endpoint) {
+            count += 1;
+            println!(
+                "{} endpoint: {:04X}:{:04X} interface {} firmware {}",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                openrustygb_driver_fnatic_streak::firmware_string(endpoint.release_number)
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Fnatic Streak-family HID endpoint found.");
+    }
+    Ok(())
+}
+
+fn unique_fnatic_endpoint(
+    model: FnaticModel,
+) -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .into_iter()
+        .filter(|endpoint| model.matcher().matches(endpoint))
+        .collect();
+    match exact.as_slice() {
+        [] => Err(format!("no {} endpoint found", model.name()).into()),
+        [endpoint] => Ok(endpoint.clone()),
+        _ => Err(format!(
+            "more than one {} endpoint found; refusing to choose",
+            model.name()
+        )
+        .into()),
+    }
+}
+
+fn set_fnatic_direct(
+    model: FnaticModel,
+    brightness: u8,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    let packets = fnatic_direct_packets(model, colors, brightness)?;
+    let endpoint = unique_fnatic_endpoint(model)?;
+    match packets {
+        FnaticDirectPackets::Legacy(packets) => {
+            let mut output =
+                HidOutput::<FNATIC_REPORT_LEN>::open_matching(&endpoint, model.matcher())?;
+            apply_fnatic_legacy(&mut output, &packets)?;
+        }
+        FnaticDirectPackets::Streak65(packet) => {
+            let mut output =
+                HidOutput::<FNATIC_STREAK65_REPORT_LEN>::open_matching(&endpoint, model.matcher())?;
+            apply_fnatic_streak65(&mut output, &packet)?;
+        }
+    }
+    println!(
+        "Applied one explicitly confirmed reversible {} Direct frame.",
+        model.name()
+    );
+    Ok(())
+}
+
+fn set_fnatic_effect(
+    model: FnaticModel,
+    mode: FnaticMode,
+    profile: u8,
+    brightness: u8,
+    speed: u8,
+    direction: FnaticDirection,
+    color: Option<Rgb8>,
+) -> Result<(), Box<dyn Error>> {
+    let packets = fnatic_effect_packets(mode, profile, brightness, speed, direction, color)?;
+    let endpoint = unique_fnatic_endpoint(model)?;
+    let mut output = HidOutput::<FNATIC_REPORT_LEN>::open_matching(&endpoint, model.matcher())?;
+    apply_fnatic_legacy(&mut output, &packets)?;
+    println!(
+        "Applied one explicitly confirmed persistent {} hardware-effect transaction.",
+        model.name()
+    );
+    Ok(())
+}
+
+fn dispatch_fnatic_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, model, brightness, colors @ ..]
+            if command == "set-fnatic-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            let model = parse_fnatic_model(model)?;
+            let brightness: u8 = brightness.parse()?;
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_fnatic_direct(model, brightness, &colors?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            model,
+            mode,
+            profile,
+            brightness,
+            speed,
+            direction,
+            color,
+        ] if command == "set-fnatic-effect" && confirmation == "--confirm-persistent-write" => {
+            let model = parse_fnatic_model(model)?;
+            let mode = parse_fnatic_mode(mode)?;
+            let profile: u8 = profile.parse()?;
+            let brightness: u8 = brightness.parse()?;
+            let speed: u8 = speed.parse()?;
+            let direction = parse_fnatic_direction(direction)?;
+            let color = if color.eq_ignore_ascii_case("rainbow") {
+                None
+            } else {
+                Some(parse_rgb(color)?)
+            };
+            set_fnatic_effect(model, mode, profile, brightness, speed, direction, color)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_fnatic_usage() {
+    eprintln!(
+        "  openrustygb probe-fnatic-streak\n  openrustygb set-fnatic-direct --confirm-reversible-write <streak|mini|streak65> <brightness-0-100> <RRGGBB...>\n  openrustygb set-fnatic-effect --confirm-persistent-write <streak|mini|streak65> <pulse|wave|reactive|reactive-ripple|rain|spectrum-cycle|rainbow-gradient> <profile-1-4> <brightness-0-100> <speed-0-100> <right|left|down|up> <rainbow|RRGGBB>"
+    );
+}
+fn probe_corsair_hydro_platinum() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_corsair_hydro_platinum(endpoint) {
+            count += 1;
+            println!(
+                "{} endpoint: {:04X}:{:04X} interface {}",
+                model.name, endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Corsair Hydro Platinum-family HID endpoint found.");
+    }
+    Ok(())
+}
+
+fn set_corsair_hydro_platinum(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .into_iter()
+        .filter_map(|endpoint| {
+            match_corsair_hydro_platinum(&endpoint).map(|model| (endpoint, model))
+        })
+        .collect();
+    let (endpoint, model) =
+        match exact.as_slice() {
+            [] => return Err("no Corsair Hydro Platinum-family endpoint found".into()),
+            [pair] => pair.clone(),
+            _ => return Err(
+                "more than one Corsair Hydro Platinum-family endpoint found; refusing to choose"
+                    .into(),
+            ),
+        };
+    let limit = if model.has_rgb_fan { 48 } else { 16 };
+    if !(16..=limit).contains(&colors.len()) {
+        return Err(format!(
+            "{} accepts 16..={limit} colors, got {}",
+            model.name,
+            colors.len()
+        )
+        .into());
+    }
+    let matcher = corsair_hydro_platinum_matcher(model);
+    let mut io = HidOutput::<CORSAIR_HYDRO_PLATINUM_REPORT_LEN>::open_matching(&endpoint, matcher)?;
+    let mut state = CorsairHydroPlatinumState::default();
+    let firmware = initialize_corsair_hydro_platinum(&mut io, &mut state)?;
+    apply_corsair_hydro_platinum(&mut io, &mut state, colors)?;
+    println!(
+        "Applied one explicitly confirmed reversible {} Direct transaction. Firmware {firmware}.",
+        model.name
+    );
+    Ok(())
+}
+
+fn dispatch_corsair_hydro_platinum_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-hydro-platinum" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_corsair_hydro_platinum(&colors?)?;
+    Ok(true)
+}
+
+fn print_corsair_hydro_platinum_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-hydro-platinum\n  openrustygb set-corsair-hydro-platinum --confirm-reversible-write <16..48-RRGGBB-colors>"
+    );
+}
+
+fn print_realtek_bridge_usage() {
+    eprintln!(
+        "  openrustygb probe-realtek-bridge\n  \
+         openrustygb set-realtek-bridge-direct --confirm-reversible-write <brightness-0-255> <1..20-RRGGBB>\n  \
+         openrustygb set-realtek-bridge-mode --confirm-reversible-write <static|blink|breathing|spectrum|scroll|rainbow-scroll|running-water|sliding|newton-cradle|meteor> <speed-1-100> <brightness-0-255> [RRGGBB]"
+    );
+}
+
+fn print_aorus_laptop_usage() {
+    eprintln!(
+        "  openrustygb probe-aorus-laptop\n  \
+         openrustygb set-aorus-laptop-direct --confirm-reversible-write <keyboard|backlight> <brightness-0-50> RRGGBB\n  \
+         openrustygb set-aorus-laptop-mode --confirm-reversible-write <keyboard|backlight> <mode> <speed-1-9> <brightness-0-50> <left|right|up|down> RRGGBB\n  \
+         openrustygb set-aorus-laptop-custom --confirm-reversible-write <brightness-0-50> <101-RRGGBB>"
+    );
+}
+
+fn probe_realtek_bridge() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if match_realtek_bridge(endpoint).is_some() {
+            count += 1;
+            println!(
+                "Found Realtek bridge endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Realtek RTL9220/9201/9210 bridge endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no bridge device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_aorus_laptop() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_aorus_laptop(endpoint) {
+            count += 1;
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Gigabyte Aorus 15BKF/17X keyboard or backlight endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no Aorus laptop device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn open_realtek_bridge() -> Result<HidOutput<4096>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_realtek_bridge(&endpoint).map(|index| (endpoint, index)))
+        .collect();
+    let (endpoint, index) = match exact.as_slice() {
+        [] => return Err("no Realtek bridge endpoint found".into()),
+        [(endpoint, index)] => (endpoint, *index),
+        _ => {
+            return Err("more than one Realtek bridge endpoint found; refusing to choose".into());
+        }
+    };
+    Ok(HidOutput::<4096>::open_matching(
+        endpoint,
+        REALTEK_BRIDGE_MATCHES[index],
+    )?)
+}
+
+fn set_realtek_bridge_direct(brightness: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    // The brightness header is written first, so reject a bad color count before it.
+    let direct = realtek_bridge_direct(colors)?;
+    let mut io = open_realtek_bridge()?;
+    let (mut header, _, supported) = initialize_realtek_bridge(&mut io)?;
+    if !supported {
+        return Err("Realtek bridge reported no OpenRGB support".into());
+    }
+    set_realtek_bridge_brightness(&mut header, brightness);
+    execute_realtek(&mut io, &realtek_bridge_header_write(&header))?;
+    execute_realtek(&mut io, &direct)?;
+    println!("Applied one explicitly confirmed reversible Realtek bridge Direct update.");
+    Ok(())
+}
+
+fn set_realtek_bridge_mode(
+    mode: RealtekBridgeMode,
+    speed: u8,
+    brightness: u8,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    // Check speed and color count first. The real LED count comes from the header.
+    realtek_bridge_effect(mode, REALTEK_BRIDGE_MAX_LEDS, speed, colors)?;
+    let mut io = open_realtek_bridge()?;
+    let (mut header, _, supported) = initialize_realtek_bridge(&mut io)?;
+    if !supported {
+        return Err("Realtek bridge reported no OpenRGB support".into());
+    }
+    let leds = realtek_bridge_led_count(&header);
+    set_realtek_bridge_brightness(&mut header, brightness);
+    let data = realtek_bridge_effect(mode, leds, speed, colors)?;
+    execute_realtek(&mut io, &realtek_bridge_header_write(&header))?;
+    execute_realtek(&mut io, &realtek_bridge_data_write(&data))?;
+    execute_realtek(&mut io, &realtek_bridge_appctl(false))?;
+    println!("Applied one explicitly confirmed reversible Realtek bridge hardware-effect update.");
+    Ok(())
+}
+
+fn parse_realtek_bridge_mode(input: &str) -> Result<RealtekBridgeMode, Box<dyn Error>> {
+    Ok(match input {
+        "static" => RealtekBridgeMode::Static,
+        "blink" => RealtekBridgeMode::Blink,
+        "breathing" => RealtekBridgeMode::Breathing,
+        "spectrum" => RealtekBridgeMode::Spectrum,
+        "scroll" => RealtekBridgeMode::Scroll,
+        "rainbow-scroll" => RealtekBridgeMode::RainbowScroll,
+        "running-water" => RealtekBridgeMode::RunningWater,
+        "sliding" => RealtekBridgeMode::Sliding,
+        "newton-cradle" => RealtekBridgeMode::NewtonCradle,
+        "meteor" => RealtekBridgeMode::Meteor,
+        _ => return Err(format!("unknown Realtek bridge mode {input}").into()),
+    })
+}
+
+fn dispatch_realtek_bridge_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    match command.as_str() {
+        "set-realtek-bridge-direct" => {
+            let [brightness, colors @ ..] = rest else {
+                return Err("Realtek bridge Direct requires brightness and 1..=20 colors".into());
+            };
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_realtek_bridge_direct(brightness, &colors?)?;
+            Ok(true)
+        }
+        "set-realtek-bridge-mode" => {
+            let [mode, speed, brightness, colors @ ..] = rest else {
+                return Err(
+                    "Realtek bridge effect requires mode, speed, brightness, and colors".into(),
+                );
+            };
+            let mode = parse_realtek_bridge_mode(mode)?;
+            let speed = parse_u8_decimal(speed, "speed")?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_realtek_bridge_mode(mode, speed, brightness, &colors?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn parse_aorus_laptop_kind(input: &str) -> Result<AorusLaptopKind, Box<dyn Error>> {
+    match input {
+        "keyboard" => Ok(AorusLaptopKind::Keyboard),
+        "backlight" => Ok(AorusLaptopKind::Backlight),
+        _ => Err(format!("Aorus laptop zone must be keyboard or backlight, got {input}").into()),
+    }
+}
+
+fn parse_aorus_laptop_mode(input: &str) -> Result<AorusLaptopMode, Box<dyn Error>> {
+    Ok(match input {
+        "static" => AorusLaptopMode::Static,
+        "breathing" => AorusLaptopMode::Breathing,
+        "rainbow-wave" => AorusLaptopMode::RainbowWave,
+        "reactive" => AorusLaptopMode::Reactive,
+        "marquee" => AorusLaptopMode::Marquee,
+        "ripple" => AorusLaptopMode::Ripple,
+        "spectrum-cycle" => AorusLaptopMode::SpectrumCycle,
+        "rainbow-marquee" => AorusLaptopMode::RainbowMarquee,
+        "droplet" => AorusLaptopMode::Droplet,
+        "circle-marquee" => AorusLaptopMode::CircleMarquee,
+        "hedge" => AorusLaptopMode::Hedge,
+        "spiral" => AorusLaptopMode::Spiral,
+        "curtain" => AorusLaptopMode::Curtain,
+        "comet" => AorusLaptopMode::Comet,
+        "chase" => AorusLaptopMode::Chase,
+        _ => return Err(format!("unknown Aorus laptop mode {input}").into()),
+    })
+}
+
+fn parse_aorus_laptop_direction(input: &str) -> Result<AorusLaptopDirection, Box<dyn Error>> {
+    match input {
+        "left" => Ok(AorusLaptopDirection::Left),
+        "right" => Ok(AorusLaptopDirection::Right),
+        "up" => Ok(AorusLaptopDirection::Up),
+        "down" => Ok(AorusLaptopDirection::Down),
+        _ => Err(
+            format!("Aorus laptop direction must be left, right, up, or down, got {input}").into(),
+        ),
+    }
+}
+
+fn open_aorus_laptop(
+    kind: AorusLaptopKind,
+) -> Result<HidOutput<AORUS_LAPTOP_COLOR_LEN>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .into_iter()
+        .filter_map(|endpoint| {
+            match_aorus_laptop(&endpoint)
+                .and_then(|model| (model.kind == kind).then_some((endpoint, model)))
+        })
+        .collect();
+    let (endpoint, model) = match exact.as_slice() {
+        [] => return Err(format!("no Aorus laptop {kind:?} endpoint found").into()),
+        [(endpoint, model)] => (endpoint, *model),
+        _ => {
+            return Err(format!(
+                "more than one Aorus laptop {kind:?} endpoint found; refusing to choose"
+            )
+            .into());
+        }
+    };
+    Ok(HidOutput::<AORUS_LAPTOP_COLOR_LEN>::open_matching(
+        endpoint,
+        aorus_laptop_matcher(model),
+    )?)
+}
+
+fn set_aorus_laptop_direct(
+    kind: AorusLaptopKind,
+    brightness: u8,
+    color: Rgb8,
+) -> Result<(), Box<dyn Error>> {
+    let report = aorus_laptop_direct(brightness, color)?;
+    let mut io = open_aorus_laptop(kind)?;
+    FeatureWriter::send_feature_report(&mut io, &report)?;
+    println!("Applied one explicitly confirmed reversible Aorus laptop Direct update.");
+    Ok(())
+}
+
+fn set_aorus_laptop_mode(
+    kind: AorusLaptopKind,
+    settings: AorusLaptopHardware,
+) -> Result<(), Box<dyn Error>> {
+    let report = aorus_laptop_hardware(kind, settings)?;
+    let mut io = open_aorus_laptop(kind)?;
+    FeatureWriter::send_feature_report(&mut io, &report)?;
+    println!("Applied one explicitly confirmed reversible Aorus laptop hardware-effect update.");
+    Ok(())
+}
+
+fn set_aorus_laptop_custom(brightness: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let transaction = AorusLaptopCustom::new(colors, brightness)?;
+    let mut io = open_aorus_laptop(AorusLaptopKind::Keyboard)?;
+    transaction.apply(&mut io)?;
+    println!("Applied one explicitly confirmed reversible Aorus laptop Custom keyboard update.");
+    Ok(())
+}
+
+fn print_ambx_usage() {
+    eprintln!(
+        "  openrustygb probe-ambx\n  \
+         openrustygb set-ambx --confirm-reversible-write <5-RRGGBB left right wall-left wall-center wall-right>"
+    );
+}
+
+fn probe_ambx() -> Result<(), Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| device.vendor_id == AMBX_VID && device.product_id == AMBX_PID)
+        .collect();
+    if matches.is_empty() {
+        println!("No Philips amBX USB device found.");
+    } else {
+        for device in matches {
+            println!(
+                "Found Philips amBX {:04X}:{:04X} at {}-{}",
+                device.vendor_id, device.product_id, device.bus, device.address
+            );
+        }
+    }
+    println!(
+        "Probe completed by USB descriptor enumeration only; no device was opened and no interrupt transfer was sent."
+    );
+    Ok(())
+}
+
+fn set_ambx(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != AMBX_LED_COUNT {
+        return Err(format!(
+            "Philips amBX requires {AMBX_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let mut device = UsbInterrupt::open_unique(AMBX_VID, AMBX_PID)?;
+    apply_ambx(&mut device, colors)?;
+    println!("Applied one explicitly confirmed reversible Philips amBX Direct update.");
+    Ok(())
+}
+
+fn print_hydro2_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-hydro2\n  \
+         openrustygb set-corsair-hydro2 --confirm-reversible-write RRGGBB"
+    );
+}
+
+fn probe_hydro2() -> Result<(), Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| device.vendor_id == HYDRO2_VID && device.product_id == HYDRO2_PID)
+        .collect();
+    if matches.is_empty() {
+        println!("No Corsair H100i v2 USB device found.");
+    } else {
+        for device in matches {
+            println!(
+                "Found Corsair H100i v2 {:04X}:{:04X} at {}-{}",
+                device.vendor_id, device.product_id, device.bus, device.address
+            );
+        }
+    }
+    println!(
+        "Probe completed by USB descriptor enumeration only; no device was opened and no bulk transfer was sent."
+    );
+    Ok(())
+}
+
+fn set_hydro2(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let mut device = UsbInterrupt::open_unique(HYDRO2_VID, HYDRO2_PID)?;
+    apply_hydro2(&mut device, colors)?;
+    println!("Applied one explicitly confirmed reversible Corsair H100i v2 Direct update.");
+    Ok(())
+}
+
+fn print_hydro_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-hydro\n  \
+         openrustygb set-corsair-hydro --confirm-reversible-write <1-RRGGBB-pump>"
+    );
+}
+
+fn probe_hydro() -> Result<(), Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| matches_hydro(device.vendor_id, device.product_id))
+        .collect();
+    if matches.is_empty() {
+        println!("No Corsair Hydro Series PRO RGB USB device found.");
+    } else {
+        for device in matches {
+            println!(
+                "Found {} {:04X}:{:04X} at {}-{}",
+                hydro_name(device.product_id).unwrap_or("Corsair Hydro Series Device"),
+                device.vendor_id,
+                device.product_id,
+                device.bus,
+                device.address
+            );
+        }
+    }
+    println!(
+        "Probe completed by USB descriptor enumeration only; no device was opened and no bulk transfer was sent."
+    );
+    Ok(())
+}
+
+fn set_hydro(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| matches_hydro(device.vendor_id, device.product_id))
+        .collect();
+    let [device] = matches.as_slice() else {
+        return Err(if matches.is_empty() {
+            "Corsair Hydro Series PRO RGB USB device not found".into()
+        } else {
+            "more than one Corsair Hydro Series PRO RGB found; refusing to choose".into()
+        });
+    };
+    let mut handle = UsbInterrupt::open_unique(device.vendor_id, device.product_id)?;
+    apply_hydro(&mut handle, colors)?;
+    println!("Applied one explicitly confirmed reversible Corsair Hydro Series Direct update.");
+    Ok(())
+}
+
+fn dispatch_hydro_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-hydro" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_hydro(&colors?)?;
+    Ok(true)
+}
+
+struct Aw3423Session {
+    device: HidOutput<AW3423_REPORT_LEN>,
+}
+
+impl OutputWriter<AW3423_INIT_REPORT_LEN> for Aw3423Session {
+    type Error = HidTransportError;
+
+    fn write_output(
+        &mut self,
+        report: &OutputReport<AW3423_INIT_REPORT_LEN>,
+    ) -> Result<usize, Self::Error> {
+        OutputWriter::write_output(&mut self.device, report)
+    }
+}
+
+impl OutputWriter<AW3423_REPORT_LEN> for Aw3423Session {
+    type Error = HidTransportError;
+
+    fn write_output(
+        &mut self,
+        report: &OutputReport<AW3423_REPORT_LEN>,
+    ) -> Result<usize, Self::Error> {
+        OutputWriter::write_output(&mut self.device, report)
+    }
+}
+
+impl GetInputReport<AW3423_REPORT_LEN> for Aw3423Session {
+    type Error = HidTransportError;
+
+    fn get_input_report(
+        &mut self,
+        report: &mut [u8; AW3423_REPORT_LEN],
+    ) -> Result<usize, Self::Error> {
+        self.device.get_input_report(report)
+    }
+}
+
+fn print_alienware_monitor_usage() {
+    eprintln!(
+        "  openrustygb probe-alienware-monitor\n  \
+         openrustygb set-alienware-aw3225qf --confirm-reversible-write <3-RRGGBB logo number power>\n  \
+         openrustygb set-alienware-aw3423dwf --confirm-reversible-write <3-RRGGBB logo number power>"
+    );
+}
+
+fn probe_alienware_monitor() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_alienware_monitor(endpoint) {
+            count += 1;
+            println!(
+                "Found Alienware monitor {model:?} {:04X}:{:04X} interface {}",
+                endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Alienware AW3225QF or AW3423DWF endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no monitor was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn open_alienware(
+    matcher: openrustygb_driver_api::HidDeviceMatch,
+) -> Result<HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| matcher.matches(endpoint));
+    let endpoint = exact.next().ok_or("Alienware monitor endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one matching Alienware monitor found; refusing to choose".into());
+    }
+    Ok(endpoint)
+}
+
+fn set_alienware_aw3225qf(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    // The init reports go out before the color report, so reject a bad count first.
+    AlienwareMonitorTargets::new(colors)?;
+    let endpoint = open_alienware(AW3225QF_MATCH)?;
+    let mut output = HidOutput::<AW3225_REPORT_LEN>::open_matching(&endpoint, AW3225QF_MATCH)?;
+    send_aw3225qf_init(&mut output)?;
+    send_aw3225qf_direct(&mut output, colors)?;
+    println!("Applied one explicitly confirmed reversible Alienware AW3225QF Direct update.");
+    Ok(())
+}
+
+fn set_alienware_aw3423dwf(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    // The login key comes from an input report. The driver keeps the native
+    // behavior of ignoring a failed read, so an unsupported backend must stop here.
+    HidOutput::<AW3423_REPORT_LEN>::require_input_report_support()?;
+    AlienwareMonitorTargets::new(colors)?;
+    let endpoint = open_alienware(AW3423DWF_MATCH)?;
+    let device = HidOutput::<AW3423_REPORT_LEN>::open_matching(&endpoint, AW3423DWF_MATCH)?;
+    send_aw3423_direct(&mut Aw3423Session { device }, colors)?;
+    println!("Applied one explicitly confirmed reversible Alienware AW3423DWF Direct update.");
+    Ok(())
+}
+
+fn dispatch_alienware_monitor_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let parsed: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    match command.as_str() {
+        "set-alienware-aw3225qf" => {
+            set_alienware_aw3225qf(&parsed?)?;
+            Ok(true)
+        }
+        "set-alienware-aw3423dwf" => {
+            set_alienware_aw3423dwf(&parsed?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_gaizonggai_usage() {
+    eprintln!(
+        "  openrustygb probe-gaizonggai\n  \
+         openrustygb set-gaizonggai --confirm-reversible-write <68|42|dial|light-board|hub-green|hub-blue|touch-17|17|20> <RRGGBB...>"
+    );
+}
+
+fn print_wooting_usage() {
+    eprintln!(
+        "  openrustygb probe-wooting\n  \
+         openrustygb set-wooting --confirm-reversible-write <RRGGBB...>"
+    );
+}
+
+fn parse_gaizonggai_model(input: &str) -> Result<GaizonggaiModel, Box<dyn Error>> {
+    Ok(match input {
+        "68" => GaizonggaiModel::Pro68,
+        "42" => GaizonggaiModel::Pro42,
+        "dial" => GaizonggaiModel::Dial,
+        "light-board" => GaizonggaiModel::LightBoard,
+        "hub-green" => GaizonggaiModel::HubGreen,
+        "hub-blue" => GaizonggaiModel::HubBlue,
+        "touch-17" => GaizonggaiModel::Touch17,
+        "17" => GaizonggaiModel::Pro17,
+        "20" => GaizonggaiModel::Pro20,
+        _ => return Err(format!("unknown GaiZhongGai model {input}").into()),
+    })
+}
+
+fn probe_gaizonggai() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_gaizonggai(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No GaiZhongGai HID endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_gaizonggai(model: GaizonggaiModel, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let packets = gaizonggai_direct_packets(model, colors)?;
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_gaizonggai(endpoint) == Some(model));
+    let endpoint = exact.next().ok_or("GaiZhongGai endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one matching GaiZhongGai endpoint found; refusing to choose".into());
+    }
+    let mut output =
+        HidOutput::<GAIZHONGGAI_REPORT_LEN>::open_matching(&endpoint, model.matcher())?;
+    for packet in packets {
+        let written = OutputWriter::write_output(&mut output, &packet.report)?;
+        if written != GAIZHONGGAI_REPORT_LEN {
+            return Err(format!("short GaiZhongGai write: {written}").into());
+        }
+        if let Some(delay) = packet.delay_after {
+            std::thread::sleep(delay);
+        }
+    }
+    println!(
+        "Applied one explicitly confirmed reversible {} Direct update.",
+        model.name()
+    );
+    Ok(())
+}
+
+fn dispatch_gaizonggai_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-gaizonggai" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let [model, colors @ ..] = rest else {
+        return Err("GaiZhongGai Direct requires a model name and colors".into());
+    };
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_gaizonggai(parse_gaizonggai_model(model)?, &colors?)?;
+    Ok(true)
+}
+
+fn probe_wooting() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(claimed) = claim_wooting(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:?} {:?} {:04X}:{:04X} usage page {:04X}",
+                claimed.name,
+                claimed.protocol,
+                claimed.layout,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.usage_page
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Wooting keyboard endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no keyboard was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_wooting(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints.into_iter().filter(matches_wooting).collect();
+    let endpoint = match exact.as_slice() {
+        [] => return Err("no Wooting keyboard endpoint found".into()),
+        [endpoint] => endpoint,
+        _ => return Err("more than one Wooting keyboard found; refusing to choose".into()),
+    };
+    let claimed = claim_wooting(endpoint).ok_or("Wooting claim failed after match")?;
+    let framebuffer = wooting_framebuffer(claimed.layout, colors)?;
+    let matcher = HidDeviceMatch {
+        vendor_id: endpoint.vendor_id,
+        product_id: endpoint.product_id,
+        interface_number: Some(endpoint.interface_number),
+        usage_page: Some(endpoint.usage_page),
+        usage: Some(endpoint.usage),
+    };
+    let mut output = HidOutput::<WOOTING_MAX_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    let written = OutputWriter::write_output(&mut output, &wooting_color_init())?;
+    if written != 8 {
+        return Err(format!("short Wooting color-init write: {written}").into());
+    }
+    std::thread::sleep(COLOR_INIT_DELAY);
+    match claimed.protocol {
+        WootingProtocol::V1 => {
+            for report in wooting_v1(&framebuffer)? {
+                let written = OutputWriter::write_output(&mut output, &report)?;
+                if written != report.as_bytes().len() {
+                    return Err(format!("short Wooting V1 write: {written}").into());
+                }
+            }
+        }
+        WootingProtocol::V2 => {
+            let report = wooting_v2(&framebuffer)?;
+            let written = OutputWriter::write_output(&mut output, &report)?;
+            if written != report.as_bytes().len() {
+                return Err(format!("short Wooting V2 write: {written}").into());
+            }
+        }
+        WootingProtocol::V3 => {
+            let report = wooting_v3(&framebuffer)?;
+            let written = OutputWriter::write_output(&mut output, &report)?;
+            if written != report.as_bytes().len() {
+                return Err(format!("short Wooting V3 write: {written}").into());
+            }
+        }
+    }
+    println!(
+        "Applied one explicitly confirmed reversible {} Direct update.",
+        claimed.name
+    );
+    Ok(())
+}
+
+fn print_xg6_usage() {
+    eprintln!(
+        "  openrustygb probe-creative-xg6\n  \
+         openrustygb set-creative-xg6 --confirm-reversible-write <brightness-0-255> RRGGBB"
+    );
+}
+
+fn print_ae5_usage() {
+    eprintln!(
+        "  openrustygb probe-creative-ae5\n  \
+         openrustygb set-creative-ae5 --confirm-reversible-write <5-to-105-RRGGBB>"
+    );
+}
+
+fn enumerate_pci_ids() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let vendor_text = std::fs::read_to_string(entry.path().join("vendor")).unwrap_or_default();
+        let device_text = std::fs::read_to_string(entry.path().join("device")).unwrap_or_default();
+        let vendor = u16::from_str_radix(vendor_text.trim().trim_start_matches("0x"), 16).ok();
+        let device = u16::from_str_radix(device_text.trim().trim_start_matches("0x"), 16).ok();
+        if let (Some(vendor), Some(device)) = (vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_ae5() -> Result<(), Box<dyn Error>> {
+    let mut count = 0_usize;
+    for (vendor, device) in enumerate_pci_ids()? {
+        if vendor == AE5_PCI_VENDOR_ID && device == AE5_PCI_DEVICE_ID {
+            count += 1;
+            println!("Found Creative SoundBlaster AE-5 PCI {vendor:04X}:{device:04X}");
+        }
+    }
+    if count == 0 {
+        println!("No Creative SoundBlaster AE-5 PCI 1102:0012 endpoint found.");
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no HD-Audio device was opened and no IOCTL was issued."
+    );
+    Ok(())
+}
+
+fn set_ae5(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let _packets = ae5_direct_packets(colors)?;
+    let matches: Vec<_> = enumerate_pci_ids()?
+        .into_iter()
+        .filter(|(vendor, device)| *vendor == AE5_PCI_VENDOR_ID && *device == AE5_PCI_DEVICE_ID)
+        .collect();
+    match matches.as_slice() {
+        [] => Err("Creative SoundBlaster AE-5 PCI 1102:0012 endpoint not found".into()),
+        [_] => Err(
+            "AE-5 Direct uses Windows HD-Audio IOCTL 0x77772400; this host cannot issue that write"
+                .into(),
+        ),
+        _ => Err(
+            "more than one Creative SoundBlaster AE-5 PCI endpoint found; refusing to choose"
+                .into(),
+        ),
+    }
+}
+
+fn probe_xg6() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_xg6(endpoint) {
+            count += 1;
+            println!(
+                "Found Creative SoundBlasterX G6 {:04X}:{:04X} interface {}",
+                endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Creative SoundBlasterX G6 endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_xg6(brightness: u8, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_xg6);
+    let endpoint = exact
+        .next()
+        .ok_or("Creative SoundBlasterX G6 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one SoundBlasterX G6 endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<XG6_REPORT_LEN>::open_matching(&endpoint, XG6_MATCH)?;
+    apply_xg6(&mut output, &[color], brightness)?;
+    println!(
+        "Applied one explicitly confirmed reversible Creative SoundBlasterX G6 Direct update."
+    );
+    Ok(())
+}
+
+fn print_icue_link_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-icue-link\n  \
+         openrustygb set-corsair-icue-link --confirm-reversible-write <RRGGBB...>"
+    );
+}
+
+fn print_lighting_node_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-lighting-node\n  \
+         openrustygb set-corsair-lighting-node --confirm-reversible-write <channel-0-1> <RRGGBB...>"
+    );
+}
+
+fn print_lamp_array_usage() {
+    eprintln!(
+        "  openrustygb probe-hid-lamp-array\n  \
+         openrustygb set-hid-lamp-array --confirm-reversible-write <RRGGBB...>"
+    );
+}
+
+fn probe_icue_link() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_icue_link(endpoint) {
+            count += 1;
+            println!(
+                "Found Corsair iCUE Link System Hub {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Corsair iCUE Link System Hub endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no hub was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_lighting_node() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_lighting_node(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X}",
+                lighting_node_name(endpoint.product_id).unwrap_or("Corsair Lighting Node"),
+                endpoint.vendor_id,
+                endpoint.product_id
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Corsair Lighting Node family endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_icue_link(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_icue_link);
+    let endpoint = exact.next().ok_or("Corsair iCUE Link hub not found")?;
+    if exact.next().is_some() {
+        return Err("more than one iCUE Link hub found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<ICUE_LINK_WRITE_LEN>::open_matching(&endpoint, ICUE_LINK_MATCH)?;
+    let state = initialize_icue_link(&mut output)?;
+    apply_icue_link(&mut output, &state.devices(), ICUE_LINK_DIRECT, colors)?;
+    println!("Applied one explicitly confirmed reversible Corsair iCUE Link Direct update.");
+    Ok(())
+}
+
+fn set_lighting_node(channel: usize, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_lighting_node);
+    let endpoint = exact
+        .next()
+        .ok_or("Corsair Lighting Node endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Lighting Node family endpoint found; refusing to choose".into());
+    }
+    let matcher = LIGHTING_NODE_MATCHES
+        .iter()
+        .copied()
+        .find(|candidate| candidate.matches(&endpoint))
+        .ok_or("Lighting Node matcher missing after match")?;
+    let mut output = HidOutput::<LIGHTING_NODE_WRITE_LEN>::open_matching(&endpoint, matcher)?;
+    apply_lighting_node(&mut output, channel, colors)?;
+    println!("Applied one explicitly confirmed reversible Corsair Lighting Node Direct update.");
+    Ok(())
+}
+
+fn dispatch_icue_link_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-icue-link" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_icue_link(&colors?)?;
+    Ok(true)
+}
+
+fn dispatch_lighting_node_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-lighting-node" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let [channel, colors @ ..] = rest else {
+        return Err("Lighting Node Direct requires a channel and colors".into());
+    };
+    let channel = channel
+        .parse::<usize>()
+        .map_err(|_| "Lighting Node channel must be 0 or 1")?;
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_lighting_node(channel, &colors?)?;
+    Ok(true)
+}
+
+fn matches_lamp_array(endpoint: &HidEndpointInfo) -> bool {
+    openrustygb_driver_hid_lamp_array::matches(endpoint)
+        && !openrustygb_driver_klipsch_lumina::excludes_generic_lamp_array(
+            endpoint.vendor_id,
+            endpoint.product_id,
+        )
+}
+
+fn probe_lamp_array() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_lamp_array(endpoint) {
+            count += 1;
+            println!(
+                "Found HID LampArray {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No HID LampArray endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no feature report was written."
+    );
+    Ok(())
+}
+
+fn set_lamp_array(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_lamp_array);
+    let endpoint = exact.next().ok_or("HID LampArray endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one HID LampArray endpoint found; refusing to choose".into());
+    }
+    let mut output =
+        HidOutput::<LAMP_ARRAY_OPEN_LEN>::open_matching(&endpoint, lamp_array_matcher(&endpoint))?;
+    let mut descriptor = [0_u8; REPORT_DESCRIPTOR_MAX_LEN];
+    let size = output.get_report_descriptor(&mut descriptor)?;
+    apply_lamp_array(&mut output, &descriptor[..size], colors)?;
+    println!("Applied one explicitly confirmed reversible HID LampArray Direct update.");
+    Ok(())
+}
+
+fn dispatch_lamp_array_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-hid-lamp-array" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_lamp_array(&colors?)?;
+    Ok(true)
+}
+
+fn print_hyte_mousemat_usage() {
+    eprintln!(
+        "  openrustygb probe-hyte-mousemat\n  \
+         openrustygb set-hyte-mousemat --confirm-reversible-write <50-RRGGBB-colors>"
+    );
+}
+
+fn probe_hyte_mousemat() -> Result<(), Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| matches_hyte_mousemat(device.vendor_id, device.product_id))
+        .collect();
+    if matches.is_empty() {
+        println!("No HYTE CNVS USB device found.");
+    } else {
+        for device in matches {
+            println!(
+                "Found HYTE CNVS {:04X}:{:04X} at {}-{}",
+                device.vendor_id, device.product_id, device.bus, device.address
+            );
+        }
+    }
+    println!(
+        "Probe completed by USB descriptor enumeration only; no device was opened and no bulk transfer was sent."
+    );
+    Ok(())
+}
+
+fn set_hyte_mousemat(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != HYTE_MOUSEMAT_LED_COUNT {
+        return Err(format!(
+            "HYTE CNVS requires {HYTE_MOUSEMAT_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| matches_hyte_mousemat(device.vendor_id, device.product_id))
+        .collect();
+    let device = match matches.as_slice() {
+        [one] => one,
+        [] => return Err("HYTE CNVS USB device not found".into()),
+        _ => return Err("more than one HYTE CNVS found; refusing to choose".into()),
+    };
+    let mut io = UsbInterrupt::open_unique(device.vendor_id, device.product_id)?;
+    apply_hyte_mousemat(&mut io, colors)?;
+    println!("Applied one explicitly confirmed reversible HYTE CNVS Direct update.");
+    Ok(())
+}
+
+fn dispatch_hyte_mousemat_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-hyte-mousemat" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_hyte_mousemat(&colors?)?;
+    Ok(true)
+}
+
+fn print_thrustmaster_sol_usage() {
+    eprintln!(
+        "  openrustygb probe-thrustmaster-sol\n  \
+         openrustygb set-thrustmaster-sol --confirm-reversible-write <21-RRGGBB-colors>\n  \
+         openrustygb set-thrustmaster-sol-save --confirm-persistent-write <21-RRGGBB-colors>"
+    );
+}
+
+fn probe_thrustmaster_sol() -> Result<(), Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| matches_thrustmaster_sol(device.vendor_id, device.product_id))
+        .collect();
+    if matches.is_empty() {
+        println!("No Thrustmaster Sol USB device found.");
+    } else {
+        for device in matches {
+            let name = match_thrustmaster_sol(device.vendor_id, device.product_id)
+                .map_or("Thrustmaster Sol", |product| product.name);
+            println!(
+                "Found {name} {:04X}:{:04X} at {}-{}",
+                device.vendor_id, device.product_id, device.bus, device.address
+            );
+        }
+    }
+    println!(
+        "Probe completed by USB descriptor enumeration only; no device was opened and no interrupt transfer was sent."
+    );
+    Ok(())
+}
+
+fn unique_thrustmaster_sol() -> Result<UsbIdentity, Box<dyn Error>> {
+    let matches: Vec<UsbIdentity> = enumerate_usb()?
+        .into_iter()
+        .filter(|device| matches_thrustmaster_sol(device.vendor_id, device.product_id))
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(*one),
+        [] => Err("Thrustmaster Sol USB device not found".into()),
+        _ => Err("more than one Thrustmaster Sol found; refusing to choose".into()),
+    }
+}
+
+fn set_thrustmaster_sol(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != THRUSTMASTER_SOL_LED_COUNT {
+        return Err(format!(
+            "Thrustmaster Sol requires {THRUSTMASTER_SOL_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let device = unique_thrustmaster_sol()?;
+    let mut io = UsbInterrupt::open_unique_interface(
+        device.vendor_id,
+        device.product_id,
+        THRUSTMASTER_SOL_INTERFACE,
+    )?;
+    apply_thrustmaster_sol(&mut io, colors)?;
+    println!("Applied one explicitly confirmed reversible Thrustmaster Sol Direct update.");
+    Ok(())
+}
+
+fn save_thrustmaster_sol_colors(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != THRUSTMASTER_SOL_LED_COUNT {
+        return Err(format!(
+            "Thrustmaster Sol requires {THRUSTMASTER_SOL_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let device = unique_thrustmaster_sol()?;
+    let mut io = UsbInterrupt::open_unique_interface(
+        device.vendor_id,
+        device.product_id,
+        THRUSTMASTER_SOL_INTERFACE,
+    )?;
+    save_thrustmaster_sol(&mut io, colors)?;
+    println!("Applied one explicitly confirmed persistent Thrustmaster Sol EEPROM update.");
+    Ok(())
+}
+
+fn dispatch_thrustmaster_sol_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    match (command.as_str(), confirmation.as_str()) {
+        ("set-thrustmaster-sol", "--confirm-reversible-write") => {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_thrustmaster_sol(&colors?)?;
+            Ok(true)
+        }
+        ("set-thrustmaster-sol-save", "--confirm-persistent-write") => {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            save_thrustmaster_sol_colors(&colors?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_valve_steam_usage() {
+    eprintln!(
+        "  openrustygb probe-valve-steam-machine\n  \
+         openrustygb set-valve-steam-machine --confirm-reversible-write <RRGGBB-per-discovered-LED>"
+    );
+}
+
+fn probe_valve_steam() -> Result<(), Box<dyn Error>> {
+    let leds = discover_valve_steam(Path::new(VALVE_STEAM_SYSFS))?;
+    if leds.is_empty() {
+        println!("No Valve Steam Machine sysfs LED found.");
+    } else {
+        for path in &leds {
+            println!("Found Valve Steam Machine LED {path}");
+        }
+    }
+    println!("Probe completed by sysfs directory listing only; no attribute was written.");
+    Ok(())
+}
+
+fn set_valve_steam(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let leds = discover_valve_steam(Path::new(VALVE_STEAM_SYSFS))?;
+    if leds.is_empty() {
+        return Err("Valve Steam Machine sysfs LEDs not found".into());
+    }
+    apply_valve_steam(&leds, colors)?;
+    println!("Applied one explicitly confirmed reversible Valve Steam Machine Direct update.");
+    Ok(())
+}
+
+fn dispatch_valve_steam_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-valve-steam-machine" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_valve_steam(&colors?)?;
+    Ok(true)
+}
+
+fn unique_hid_endpoint<'a, F>(
+    endpoints: &'a [HidEndpointInfo],
+    matches: F,
+    missing: &str,
+    many: &str,
+) -> Result<&'a HidEndpointInfo, Box<dyn Error>>
+where
+    F: Fn(&HidEndpointInfo) -> bool,
+{
+    let mut exact = endpoints.iter().filter(|endpoint| matches(endpoint));
+    let endpoint = exact.next().ok_or_else(|| missing.to_owned())?;
+    if exact.next().is_some() {
+        return Err(many.into());
+    }
+    Ok(endpoint)
+}
+
+fn print_commander_core_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-commander-core\n  \
+         openrustygb set-corsair-commander-core --confirm-reversible-write <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_commander_core() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_commander_core(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                commander_core_name(endpoint.product_id).unwrap_or("Corsair Commander Core"),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Corsair Commander Core endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn commander_core_direct<const N: usize, W>(
+    io: &mut W,
+    product_id: u16,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>>
+where
+    W: OutputWriter<N, Error = HidTransportError> + InputReader<N, Error = HidTransportError>,
+{
+    set_commander_fan_mode::<N, _>(io, product_id, false)?;
+    let zones = read_commander_led_counts::<N, _>(io)?;
+    apply_commander_core::<N, _>(io, &zones, colors)?;
+    Ok(())
+}
+
+fn commander_core_after_firmware<const N: usize, W>(
+    io: &mut W,
+    product_id: u16,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>>
+where
+    W: OutputWriter<N, Error = HidTransportError>
+        + InputReader<N, Error = HidTransportError>
+        + OutputWriter<COMMANDER_CORE_OPEN_LEN, Error = HidTransportError>
+        + InputReader<COMMANDER_CORE_OPEN_LEN, Error = HidTransportError>,
+{
+    let firmware = query_commander_firmware::<N, _>(io)?;
+    if packet_layout_after_firmware(product_id, firmware.major).size() != N {
+        return commander_core_direct::<COMMANDER_CORE_OPEN_LEN, _>(io, product_id, colors);
+    }
+    commander_core_direct::<N, _>(io, product_id, colors)
+}
+
+fn set_commander_core(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_commander_core,
+        "Corsair Commander Core endpoint not found",
+        "more than one Corsair Commander Core found; refusing to choose",
+    )?;
+    let matcher = COMMANDER_CORE_MATCHES
+        .iter()
+        .copied()
+        .find(|candidate| candidate.matches(endpoint))
+        .ok_or("Commander Core matcher missing after match")?;
+    let mut io = HidOutput::<COMMANDER_CORE_OPEN_LEN>::open_matching(endpoint, matcher)?;
+    match packet_layout_for_pid(endpoint.product_id) {
+        PacketLayout::V1 => commander_core_after_firmware::<{ PacketLayout::V1.size() }, _>(
+            &mut io,
+            endpoint.product_id,
+            colors,
+        )?,
+        PacketLayout::V2 => commander_core_after_firmware::<{ PacketLayout::V2.size() }, _>(
+            &mut io,
+            endpoint.product_id,
+            colors,
+        )?,
+        PacketLayout::V3 => commander_core_after_firmware::<{ PacketLayout::V3.size() }, _>(
+            &mut io,
+            endpoint.product_id,
+            colors,
+        )?,
+        PacketLayout::Xt => commander_core_after_firmware::<{ PacketLayout::Xt.size() }, _>(
+            &mut io,
+            endpoint.product_id,
+            colors,
+        )?,
+    }
+    println!("Applied one explicitly confirmed reversible Corsair Commander Core Direct update.");
+    Ok(())
+}
+
+fn dispatch_commander_core_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-commander-core" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_commander_core(&colors?)?;
+    Ok(true)
+}
+
+fn print_hue2_usage() {
+    eprintln!(
+        "  openrustygb probe-nzxt-hue2\n  \
+         openrustygb set-nzxt-hue2 --confirm-reversible-write <channel-0-based> <0-to-40-RRGGBB-colors>"
+    );
+}
+
+fn probe_hue2() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(spec) = match_hue2(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X}",
+                spec.name, endpoint.vendor_id, endpoint.product_id
+            );
+        }
+    }
+    if count == 0 {
+        println!("No NZXT Hue 2 family endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_hue2(channel: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_hue2,
+        "NZXT Hue 2 family endpoint not found",
+        "more than one NZXT Hue 2 family endpoint found; refusing to choose",
+    )?;
+    let spec = match_hue2(endpoint).ok_or("NZXT Hue 2 spec missing after match")?;
+    let mut io =
+        HidOutput::<HUE2_REPORT_LEN>::open_matching(endpoint, hue2_matcher(endpoint.product_id))?;
+    initialize_hue2(&mut io, spec)?;
+    apply_hue2(&mut io, spec, channel, colors)?;
+    println!("Applied one explicitly confirmed reversible NZXT Hue 2 Direct update.");
+    Ok(())
+}
+
+fn dispatch_hue2_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, channel, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-nzxt-hue2" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_hue2(parse_u8_decimal(channel, "channel")?, &colors?)?;
+    Ok(true)
+}
+
+fn print_light_salt_usage() {
+    eprintln!(
+        "  openrustygb probe-light-salt\n  \
+         openrustygb set-light-salt --confirm-reversible-write <keyboard|keypad> <RRGGBB-colors>\n  \
+         openrustygb set-light-salt-save --confirm-persistent-write <keyboard|keypad> <RRGGBB-colors>"
+    );
+}
+
+fn probe_light_salt() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_light_salt(endpoint) {
+            count += 1;
+            println!(
+                "Found LightSalt {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No LightSalt endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn parse_light_salt_kind(value: &str) -> Result<LightSaltKind, Box<dyn Error>> {
+    match value {
+        "keyboard" => Ok(LightSaltKind::Keyboard),
+        "keypad" => Ok(LightSaltKind::Keypad),
+        _ => Err("LightSalt model must be keyboard or keypad".into()),
+    }
+}
+
+fn open_light_salt() -> Result<HidOutput<LIGHT_SALT_WRITE_LEN>, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_light_salt,
+        "LightSalt endpoint not found",
+        "more than one LightSalt endpoint found; refusing to choose",
+    )?;
+    Ok(HidOutput::<LIGHT_SALT_WRITE_LEN>::open_matching(
+        endpoint,
+        LIGHT_SALT_MATCH,
+    )?)
+}
+
+fn set_light_salt(kind: LightSaltKind, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != light_salt_color_count(kind) {
+        return Err(format!(
+            "LightSalt {} requires {} colors, got {}",
+            match kind {
+                LightSaltKind::Keyboard => "keyboard",
+                LightSaltKind::Keypad => "keypad",
+            },
+            light_salt_color_count(kind),
+            colors.len()
+        )
+        .into());
+    }
+    let mut io = open_light_salt()?;
+    apply_light_salt(&mut io, kind, colors)?;
+    println!("Applied one explicitly confirmed reversible LightSalt Direct update.");
+    Ok(())
+}
+
+fn save_light_salt_colors(kind: LightSaltKind, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != light_salt_color_count(kind) {
+        return Err(format!(
+            "LightSalt {} requires {} colors, got {}",
+            match kind {
+                LightSaltKind::Keyboard => "keyboard",
+                LightSaltKind::Keypad => "keypad",
+            },
+            light_salt_color_count(kind),
+            colors.len()
+        )
+        .into());
+    }
+    let mut io = open_light_salt()?;
+    save_light_salt(&mut io, kind, colors)?;
+    println!("Applied one explicitly confirmed persistent LightSalt save.");
+    Ok(())
+}
+
+fn dispatch_light_salt_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, kind, colors @ ..] = args else {
+        return Ok(false);
+    };
+    match (command.as_str(), confirmation.as_str()) {
+        ("set-light-salt", "--confirm-reversible-write") => {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_light_salt(parse_light_salt_kind(kind)?, &colors?)?;
+            Ok(true)
+        }
+        ("set-light-salt-save", "--confirm-persistent-write") => {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            save_light_salt_colors(parse_light_salt_kind(kind)?, &colors?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_alienware_usage() {
+    eprintln!(
+        "  openrustygb probe-alienware\n  \
+         openrustygb set-alienware --confirm-reversible-write <RRGGBB-per-zone>"
+    );
+}
+
+fn probe_alienware() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_alienware(endpoint) {
+            count += 1;
+            println!(
+                "Found {ALIENWARE_NAME} {:04X}:{:04X}",
+                endpoint.vendor_id, endpoint.product_id
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Dell G Series Alienware endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_alienware(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_alienware,
+        "Dell G Series Alienware endpoint not found",
+        "more than one Dell G Series Alienware found; refusing to choose",
+    )?;
+    let matcher = ALIENWARE_MATCHES
+        .iter()
+        .copied()
+        .find(|candidate| candidate.matches(endpoint))
+        .ok_or("Alienware matcher missing after match")?;
+    let mut io = HidOutput::<ALIENWARE_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    let identity = read_alienware_identity(&mut io)?;
+    if colors.len() != usize::from(identity.zone_count) {
+        return Err(format!(
+            "Alienware requires {} colors, got {}",
+            identity.zone_count,
+            colors.len()
+        )
+        .into());
+    }
+    let mut state = AlienwareState::from_identity(&identity);
+    for (index, color) in colors.iter().enumerate() {
+        let zone = u8::try_from(index).map_err(|_| "Alienware zone index does not fit u8")?;
+        state.set_color(zone, *color)?;
+    }
+    apply_alienware_mode(&mut io, &mut state)?;
+    println!("Applied one explicitly confirmed reversible Dell G Series lighting update.");
+    Ok(())
+}
+
+fn dispatch_alienware_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-alienware" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_alienware(&colors?)?;
+    Ok(true)
+}
+
+fn print_clevo_keyboard_usage() {
+    eprintln!(
+        "  openrustygb probe-clevo-keyboard\n  \
+         openrustygb set-clevo-keyboard --confirm-reversible-write ite8291 <brightness> <102-RRGGBB>\n  \
+         openrustygb set-clevo-keyboard --confirm-reversible-write ite829x <brightness> <speed> <105-RRGGBB>"
+    );
+}
+
+fn probe_clevo_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(kind) = match_clevo_kind(endpoint) {
+            count += 1;
+            println!(
+                "Found Clevo {kind:?} {:04X}:{:04X} usage {:04X}:{:04X}",
+                endpoint.vendor_id, endpoint.product_id, endpoint.usage_page, endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Clevo ITE keyboard endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_clevo_8291(brightness: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        |endpoint| match_clevo_kind(endpoint) == Some(ClevoKind::Ite8291),
+        "Clevo ITE 8291 endpoint not found",
+        "more than one Clevo ITE 8291 found; refusing to choose",
+    )?;
+    let reports = direct_8291_from_leds(colors, brightness)?;
+    let mut io = HidOutput::<CLEVO_8291_OUTPUT_LEN>::open_matching(endpoint, CLEVO_8291_MATCH)?;
+    send_feature(&mut io, &reports.mode)?;
+    for (select, row) in &reports.rows {
+        send_feature(&mut io, select)?;
+        write_exact(&mut io, row)?;
+    }
+    println!("Applied one explicitly confirmed reversible Clevo ITE 8291 Direct update.");
+    Ok(())
+}
+
+fn set_clevo_829x(brightness: u8, speed: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        |endpoint| match_clevo_kind(endpoint) == Some(ClevoKind::Ite829x),
+        "Clevo ITE 829x endpoint not found",
+        "more than one Clevo ITE 829x found; refusing to choose",
+    )?;
+    let mut io = HidOutput::<CLEVO_829X_REPORT_LEN>::open_matching(endpoint, CLEVO_829X_MATCH)?;
+    apply_clevo_829x(&mut io, colors, brightness, speed)?;
+    println!("Applied one explicitly confirmed reversible Clevo ITE 829x Direct update.");
+    Ok(())
+}
+
+fn dispatch_clevo_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, kind, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-clevo-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    match kind.as_str() {
+        "ite8291" => {
+            let [brightness, colors @ ..] = rest else {
+                return Err("Clevo ITE 8291 requires brightness and 102 colors".into());
+            };
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_clevo_8291(parse_u8_decimal(brightness, "brightness")?, &colors?)?;
+        }
+        "ite829x" => {
+            let [brightness, speed, colors @ ..] = rest else {
+                return Err("Clevo ITE 829x requires brightness, speed, and 105 colors".into());
+            };
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_clevo_829x(
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                &colors?,
+            )?;
+        }
+        _ => return Err("Clevo keyboard kind must be ite8291 or ite829x".into()),
+    }
+    Ok(true)
+}
+
+fn print_msi_monitor_usage() {
+    eprintln!(
+        "  openrustygb probe-msi-monitor\n  \
+         openrustygb set-msi-monitor --confirm-reversible-write <brightness-0-100> <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_msi_monitor() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_msi_monitor(endpoint) {
+            count += 1;
+            println!(
+                "Found MSI Monitor {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No MSI Monitor lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_msi_monitor(brightness: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_msi_monitor,
+        "MSI Monitor lighting endpoint not found",
+        "more than one MSI Monitor found; refusing to choose",
+    )?;
+    let mut io = HidOutput::<MSI_MONITOR_REPORT_LEN>::open_matching(endpoint, MSI_MONITOR_MATCH)?;
+    let version = query_msi_monitor(&mut io)?;
+    if UNIMPLEMENTED_BULK_82_VERSIONS.contains(&version) {
+        return Err(format!(
+            "MSI monitor version {version} needs the native 0x82/0x30 bulk path, which is not implemented"
+        )
+        .into());
+    }
+    if DISABLED_DUAL_BLOCK_LAYOUTS
+        .iter()
+        .any(|layout| layout.version == version)
+    {
+        return Err(format!(
+            "MSI monitor version {version} uses native dual-block Direct, which is not implemented"
+        )
+        .into());
+    }
+    match msi_monitor_protocol(version) {
+        MsiMonitorProtocol::Legacy71 => apply_msi_monitor_legacy(&mut io, colors)?,
+        MsiMonitorProtocol::Layout72(layout) => {
+            apply_msi_monitor_72(&mut io, layout, colors, brightness)?;
+        }
+    }
+    println!("Applied one explicitly confirmed reversible MSI Monitor Direct update.");
+    Ok(())
+}
+
+fn dispatch_msi_monitor_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, brightness, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-msi-monitor" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_msi_monitor(parse_u8_decimal(brightness, "brightness")?, &colors?)?;
+    Ok(true)
+}
+
+fn print_mountain_keyboard_usage() {
+    eprintln!(
+        "  openrustygb probe-mountain-keyboard\n  \
+         openrustygb set-mountain-keyboard --confirm-reversible-write <brightness> <151-or-147-RRGGBB>\n  \
+         openrustygb set-mountain-keyboard-save --confirm-persistent-write <mode-idx>"
+    );
+}
+
+fn probe_mountain_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_mountain(endpoint) {
+            count += 1;
+            println!(
+                "Found Mountain {model:?} {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Mountain Everest keyboard endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn mountain_matcher(endpoint: &HidEndpointInfo) -> Result<HidDeviceMatch, Box<dyn Error>> {
+    MOUNTAIN_MATCHES
+        .iter()
+        .copied()
+        .find(|candidate| candidate.matches(endpoint))
+        .ok_or_else(|| "Mountain matcher missing after match".into())
+}
+
+fn set_mountain_keyboard(brightness: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_mountain,
+        "Mountain Everest keyboard endpoint not found",
+        "more than one Mountain Everest keyboard found; refusing to choose",
+    )?;
+    let matcher = mountain_matcher(endpoint)?;
+    let mut io = HidOutput::<MOUNTAIN_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    match match_mountain(endpoint) {
+        Some(MountainModel::Everest) => apply_everest_direct(&mut io, colors, brightness)?,
+        Some(MountainModel::Everest60) => apply_everest60_direct(&mut io, colors, brightness)?,
+        None => return Err("Mountain keyboard model missing after match".into()),
+    }
+    println!("Applied one explicitly confirmed reversible Mountain keyboard Direct update.");
+    Ok(())
+}
+
+fn save_mountain_keyboard(mode_idx: u8) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_mountain,
+        "Mountain Everest keyboard endpoint not found",
+        "more than one Mountain Everest keyboard found; refusing to choose",
+    )?;
+    let matcher = mountain_matcher(endpoint)?;
+    let mut io = HidOutput::<MOUNTAIN_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    match match_mountain(endpoint) {
+        Some(MountainModel::Everest) => apply_everest_save(&mut io, mode_idx)?,
+        Some(MountainModel::Everest60) => apply_everest60_save(&mut io, mode_idx)?,
+        None => return Err("Mountain keyboard model missing after match".into()),
+    }
+    println!("Applied one explicitly confirmed persistent Mountain keyboard save.");
+    Ok(())
+}
+
+fn dispatch_mountain_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-mountain-keyboard"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_mountain_keyboard(parse_u8_decimal(brightness, "brightness")?, &colors?)?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-mountain-keyboard-save"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            save_mountain_keyboard(parse_u8_decimal(mode, "mode-idx")?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_royuan_keyboard_usage() {
+    eprintln!(
+        "  openrustygb probe-royuan-keyboard\n  \
+         openrustygb set-royuan-keyboard --confirm-reversible-write RRGGBB"
+    );
+}
+
+fn probe_royuan_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_royuan(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                model.detector_name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Royuan keyboard lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_royuan_keyboard(color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_royuan,
+        "Royuan keyboard lighting endpoint not found",
+        "more than one Royuan keyboard found; refusing to choose",
+    )?;
+    let model = match_royuan(endpoint).ok_or("Royuan keyboard model missing after match")?;
+    let mut io = HidOutput::<ROYUAN_REPORT_LEN>::open_matching(endpoint, model.matcher())?;
+    apply_royuan_direct(&mut io, &[color])?;
+    println!("Applied one explicitly confirmed reversible Royuan keyboard Direct update.");
+    Ok(())
+}
+
+fn dispatch_royuan_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, color] = args else {
+        return Ok(false);
+    };
+    if command != "set-royuan-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    set_royuan_keyboard(parse_rgb(color)?)?;
+    Ok(true)
+}
+
+fn print_alienware_keyboard_usage() {
+    eprintln!(
+        "  openrustygb probe-alienware-keyboard\n  \
+         openrustygb set-alienware-keyboard --confirm-reversible-write <107-or-106-RRGGBB>"
+    );
+}
+
+fn probe_alienware_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_alienware_keyboard(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                model.detector_name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Alienware AW410K/AW510K lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_alienware_keyboard(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_alienware_keyboard,
+        "Alienware keyboard lighting endpoint not found",
+        "more than one Alienware keyboard found; refusing to choose",
+    )?;
+    let model =
+        match_alienware_keyboard(endpoint).ok_or("Alienware keyboard model missing after match")?;
+    let mut io =
+        HidOutput::<ALIENWARE_KEYBOARD_REPORT_LEN>::open_matching(endpoint, model.matcher())?;
+    apply_alienware_keyboard_direct(&mut io, model, colors)?;
+    println!("Applied one explicitly confirmed reversible Alienware keyboard Direct update.");
+    Ok(())
+}
+
+fn dispatch_alienware_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-alienware-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_alienware_keyboard(&colors?)?;
+    Ok(true)
+}
+
+fn print_evision_keyboard_usage() {
+    eprintln!(
+        "  openrustygb probe-evision-keyboard\n  \
+         openrustygb set-evision-keyboard --confirm-reversible-write <126-or-106-or-104-RRGGBB>"
+    );
+}
+
+fn probe_evision_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = EVISION_DETECTORS
+            .iter()
+            .find(|detector| detector.matcher.matches(endpoint))
+        {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                detector.name, endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No EVision or Endorfy keyboard lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_evision_keyboard(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_evision,
+        "EVision keyboard lighting endpoint not found",
+        "more than one EVision keyboard found; refusing to choose",
+    )?;
+    let detector = EVISION_DETECTORS
+        .iter()
+        .find(|candidate| candidate.matcher.matches(endpoint))
+        .ok_or("EVision keyboard detector missing after match")?;
+    let mut io = HidOutput::<EVISION_REPORT_LEN>::open_matching(endpoint, detector.matcher)?;
+    apply_evision_direct(&mut io, detector.model, colors)?;
+    println!("Applied one explicitly confirmed reversible EVision keyboard Direct update.");
+    Ok(())
+}
+
+fn dispatch_evision_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-evision-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_evision_keyboard(&colors?)?;
+    Ok(true)
+}
+
+fn print_evga_usb_usage() {
+    eprintln!(
+        "  openrustygb probe-evga-usb\n  \
+         openrustygb set-evga-keyboard --confirm-reversible-write <108-or-132-RRGGBB>\n  \
+         openrustygb set-evga-mouse --confirm-reversible-write <brightness> <speed> RRGGBB RRGGBB RRGGBB\n  \
+         openrustygb set-evga-x12 --confirm-reversible-write <brightness> RRGGBB RRGGBB RRGGBB RRGGBB"
+    );
+}
+
+fn probe_evga_usb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_evga_usb(endpoint) {
+            count += 1;
+            println!(
+                "Found EVGA {model:?} {:04X}:{:04X} interface {}",
+                endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No EVGA USB lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn matches_evga_keyboard(endpoint: &HidEndpointInfo) -> bool {
+    matches!(match_evga_usb(endpoint), Some(EvgaUsbModel::Keyboard(_)))
+}
+
+fn matches_evga_mouse(endpoint: &HidEndpointInfo) -> bool {
+    matches!(match_evga_usb(endpoint), Some(EvgaUsbModel::Mouse(_)))
+}
+
+fn matches_evga_x12(endpoint: &HidEndpointInfo) -> bool {
+    matches!(match_evga_usb(endpoint), Some(EvgaUsbModel::X12))
+}
+
+fn set_evga_keyboard(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_evga_keyboard,
+        "EVGA keyboard lighting endpoint not found",
+        "more than one EVGA keyboard found; refusing to choose",
+    )?;
+    let EvgaUsbModel::Keyboard(model) =
+        match_evga_usb(endpoint).ok_or("EVGA keyboard model missing after match")?
+    else {
+        return Err("EVGA keyboard matcher resolved a non-keyboard endpoint".into());
+    };
+    let mut io = HidOutput::<EVGA_KEYBOARD_REPORT_LEN>::open_matching(
+        endpoint,
+        EvgaUsbModel::Keyboard(model).matcher(),
+    )?;
+    apply_evga_keyboard(&mut io, model, colors)?;
+    println!("Applied one explicitly confirmed reversible EVGA keyboard Direct update.");
+    Ok(())
+}
+
+fn set_evga_mouse(brightness: u8, speed: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_evga_mouse,
+        "EVGA mouse lighting endpoint not found",
+        "more than one EVGA mouse found; refusing to choose",
+    )?;
+    let EvgaUsbModel::Mouse(model) =
+        match_evga_usb(endpoint).ok_or("EVGA mouse model missing after match")?
+    else {
+        return Err("EVGA mouse matcher resolved a non-mouse endpoint".into());
+    };
+    let mut io = HidOutput::<EVGA_MOUSE_REPORT_LEN>::open_matching(
+        endpoint,
+        EvgaUsbModel::Mouse(model).matcher(),
+    )?;
+    apply_evga_mouse(&mut io, model, brightness, speed, colors)?;
+    println!("Applied one explicitly confirmed reversible EVGA mouse Direct update.");
+    Ok(())
+}
+
+fn set_evga_x12(brightness: u8, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_evga_x12,
+        "EVGA X12 lighting endpoint not found",
+        "more than one EVGA X12 found; refusing to choose",
+    )?;
+    let matcher = match_evga_usb(endpoint)
+        .ok_or("EVGA X12 model missing after match")?
+        .matcher();
+    let mut io = HidOutput::<EVGA_X12_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    apply_evga_x12(&mut io, brightness, colors)?;
+    println!("Applied one explicitly confirmed reversible EVGA X12 Direct update.");
+    Ok(())
+}
+
+fn dispatch_evga_usb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    match command.as_str() {
+        "set-evga-keyboard" => {
+            let colors: Result<Vec<_>, _> = rest.iter().map(|value| parse_rgb(value)).collect();
+            set_evga_keyboard(&colors?)?;
+            Ok(true)
+        }
+        "set-evga-mouse" => {
+            let [brightness, speed, colors @ ..] = rest else {
+                return Err("EVGA mouse requires brightness, speed, and three colors".into());
+            };
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_evga_mouse(
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                &colors?,
+            )?;
+            Ok(true)
+        }
+        "set-evga-x12" => {
+            let [brightness, colors @ ..] = rest else {
+                return Err("EVGA X12 requires brightness and four colors".into());
+            };
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_evga_x12(parse_u8_decimal(brightness, "brightness")?, &colors?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_corsair_peripheral_v2_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-peripheral-v2\n  \
+         openrustygb set-corsair-peripheral-v2 --confirm-reversible-write <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_corsair_v2() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(device) = match_corsair_v2(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                device.name, endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Corsair peripheral V2 lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_corsair_v2(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_corsair_v2,
+        "Corsair peripheral V2 lighting endpoint not found",
+        "more than one Corsair peripheral V2 found; refusing to choose",
+    )?;
+    let device = match_corsair_v2(endpoint).ok_or("Corsair V2 device missing after match")?;
+    if device.zones.is_empty() {
+        return Err("Corsair V2 slipstream receiver has no Direct LEDs".into());
+    }
+    let link = corsair_v2_link(endpoint.product_id);
+    let params = CorsairV2DirectParams::for_device(
+        device,
+        link.write_cmd,
+        link.light_ctrl,
+        CORSAIR_V2_REPORT_LEN,
+        true,
+    );
+    let mut io = HidOutput::<CORSAIR_V2_REPORT_LEN>::open_matching(endpoint, device.matcher())?;
+    apply_corsair_v2::<CORSAIR_V2_REPORT_LEN, _>(&mut io, params, colors)?;
+    println!("Applied one explicitly confirmed reversible Corsair peripheral V2 Direct update.");
+    Ok(())
+}
+
+fn dispatch_corsair_v2_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-peripheral-v2" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_corsair_v2(&colors?)?;
+    Ok(true)
+}
+
+fn print_corsair_peripheral_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-peripheral\n  \
+         openrustygb set-corsair-peripheral --confirm-reversible-write <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_corsair_v1() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(device) = match_corsair_v1(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                device.name, endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Corsair peripheral lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_corsair_v1(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_corsair_v1,
+        "Corsair peripheral lighting endpoint not found",
+        "more than one Corsair peripheral found; refusing to choose",
+    )?;
+    let device = match_corsair_v1(endpoint).ok_or("Corsair peripheral missing after match")?;
+    if matches!(device.kind, CorsairV1Kind::K65Mini) {
+        let mut io =
+            HidOutput::<CORSAIR_V1_K65_MINI_REPORT_LEN>::open_matching(endpoint, device.matcher())?;
+        apply_corsair_v1_k65_mini(&mut io, colors)?;
+    } else {
+        let mut io = HidOutput::<CORSAIR_V1_REPORT_LEN>::open_matching(endpoint, device.matcher())?;
+        apply_corsair_v1(&mut io, *device, colors)?;
+    }
+    println!("Applied one explicitly confirmed reversible Corsair peripheral Direct update.");
+    Ok(())
+}
+
+fn dispatch_corsair_v1_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-peripheral" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_corsair_v1(&colors?)?;
+    Ok(true)
+}
+
+fn print_hyperx_keyboard_usage() {
+    eprintln!(
+        "  openrustygb probe-hyperx-keyboard\n  \
+         openrustygb set-hyperx-keyboard --confirm-reversible-write <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_hyperx_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_hyperx_keyboard(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                model.name, endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No HyperX keyboard lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_hyperx_keyboard(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_hyperx_keyboard,
+        "HyperX keyboard lighting endpoint not found",
+        "more than one HyperX keyboard found; refusing to choose",
+    )?;
+    let model = match_hyperx_keyboard(endpoint).ok_or("HyperX keyboard missing after match")?;
+    let mut io = HidOutput::<HYPERX_KEYBOARD_REPORT_LEN>::open_matching(endpoint, model.matcher)?;
+    apply_hyperx_keyboard(&mut io, model, colors)?;
+    println!("Applied one explicitly confirmed reversible HyperX keyboard Direct update.");
+    Ok(())
+}
+
+fn dispatch_hyperx_keyboard_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-hyperx-keyboard" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_hyperx_keyboard(&colors?)?;
+    Ok(true)
+}
+
+fn print_sinowealth_usage() {
+    eprintln!(
+        "  openrustygb probe-sinowealth\n  \
+         openrustygb set-sinowealth --confirm-reversible-write <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_sinowealth() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = SINOWEALTH_DETECTORS
+            .iter()
+            .find(|candidate| candidate.matcher.matches(endpoint))
+        {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                detector.name, endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Sinowealth lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_sinowealth(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_sinowealth,
+        "Sinowealth lighting endpoint not found",
+        "more than one Sinowealth endpoint found; refusing to choose",
+    )?;
+    let detector = SINOWEALTH_DETECTORS
+        .iter()
+        .find(|candidate| candidate.matcher.matches(endpoint))
+        .ok_or("Sinowealth detector missing after match")?;
+    match detector.model {
+        SinowealthModel::GloriousMouse => {
+            let mut io = HidOutput::<SINOWEALTH_MOUSE_REPORT_LEN>::open_matching(
+                endpoint,
+                detector.matcher,
+            )?;
+            apply_sinowealth_mouse(&mut io, colors)?;
+        }
+        SinowealthModel::ZetFuryPro => {
+            let mut io =
+                HidOutput::<SINOWEALTH_ZET_REPORT_LEN>::open_matching(endpoint, detector.matcher)?;
+            apply_sinowealth_zet(&mut io, colors)?;
+        }
+        SinowealthModel::Xenon200 => {
+            let mut io =
+                HidOutput::<SINOWEALTH_XENON_DATA_LEN>::open_matching(endpoint, detector.matcher)?;
+            let (data, cmd) = sinowealth_xenon_reports(colors)?;
+            send_feature(&mut io, &data)?;
+            send_feature(&mut io, &cmd)?;
+        }
+        SinowealthModel::GmowDongle | SinowealthModel::GmowCable => {
+            let mut io =
+                HidOutput::<SINOWEALTH_GMOW_REPORT_LEN>::open_matching(endpoint, detector.matcher)?;
+            apply_sinowealth_gmow(&mut io, colors)?;
+        }
+        SinowealthModel::Keyboard90 => {
+            let mut io = HidOutput::<SINOWEALTH_KEYBOARD90_REPORT_LEN>::open_matching(
+                endpoint,
+                detector.matcher,
+            )?;
+            apply_sinowealth_keyboard90(&mut io, colors)?;
+        }
+        SinowealthModel::Keyboard10c => {
+            let mut io = HidOutput::<SINOWEALTH_KEYBOARD_10C_REPORT_LEN>::open_matching(
+                endpoint,
+                detector.matcher,
+            )?;
+            apply_sinowealth_keyboard10c(&mut io, colors)?;
+        }
+    }
+    println!("Applied one explicitly confirmed reversible Sinowealth Direct update.");
+    Ok(())
+}
+
+fn dispatch_sinowealth_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-sinowealth" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_sinowealth(&colors?)?;
+    Ok(true)
+}
+
+fn print_fusion2_usb_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion2-usb\n  \
+         openrustygb set-gigabyte-fusion2-usb --confirm-reversible-write <RRGGBB>"
+    );
+}
+
+fn probe_fusion2_usb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if matches_fusion2_usb(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:04X}:{:04X} interface {}",
+                FUSION2_USB_DETECTORS[0].name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Gigabyte RGB Fusion 2 USB lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_fusion2_usb(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_fusion2_usb,
+        "Gigabyte RGB Fusion 2 USB lighting endpoint not found",
+        "more than one Gigabyte RGB Fusion 2 USB endpoint found; refusing to choose",
+    )?;
+    let matcher = match_fusion2_usb(endpoint)
+        .ok_or("Gigabyte RGB Fusion 2 USB matcher missing after match")?;
+    let mut io = HidOutput::<FUSION2_USB_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    apply_fusion2_usb_direct(&mut io, endpoint.product_id, colors)?;
+    println!(
+        "Applied one explicitly confirmed reversible Gigabyte RGB Fusion 2 USB Direct update."
+    );
+    Ok(())
+}
+
+fn dispatch_fusion2_usb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-gigabyte-fusion2-usb" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_fusion2_usb(&colors?)?;
+    Ok(true)
+}
+
+fn print_fusion2_dram_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion2-dram\n  \
+         openrustygb set-gigabyte-fusion2-dram --confirm-reversible-write <brightness> <6-RRGGBB>\n  \
+         openrustygb set-gigabyte-fusion2-dram-static --confirm-reversible-write <brightness> RRGGBB\n  \
+         openrustygb set-gigabyte-fusion2-dram-off --confirm-reversible-write"
+    );
+}
+
+fn enumerate_fusion2_dram() -> Result<Vec<(u16, u16)>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if fusion2_dram_bus(vendor, device) {
+            found.push((vendor, device));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_fusion2_dram() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_fusion2_dram()?;
+    if found.is_empty() {
+        println!("No RGB Fusion 2 DRAM SMBus PCI candidate found.");
+    }
+    for (vendor, device) in found {
+        println!(
+            "RGB Fusion 2 DRAM SMBus PCI {vendor:04X}:{device:04X} address {FUSION2_DRAM_ADDRESS:02X} matches the DRAM bus filter."
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; the quick write and registers 0xE1, 0xED, and 0xEB were not used, and no SMBus port was opened."
+    );
+    Ok(())
+}
+
+fn require_one_fusion2_dram() -> Result<(), Box<dyn Error>> {
+    match enumerate_fusion2_dram()?.len() {
+        0 => Err("RGB Fusion 2 DRAM SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => {
+            Err("more than one RGB Fusion 2 DRAM SMBus candidate found; refusing to choose".into())
+        }
+    }
+}
+
+fn parse_fusion2_dram_brightness(text: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| "RGB Fusion 2 DRAM brightness must be a number from 0 to 255".to_string())?;
+    u8::try_from(value)
+        .map_err(|_| "RGB Fusion 2 DRAM brightness must be a number from 0 to 255".into())
+}
+
+fn refuse_fusion2_dram() -> Result<(), Box<dyn Error>> {
+    Err(
+        "RGB Fusion 2 DRAM lighting writes an SMBus block at 0x20 and apply byte 0x28; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_fusion2_dram_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-gigabyte-fusion2-dram"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_fusion2_dram()?;
+            let brightness = parse_fusion2_dram_brightness(brightness)?;
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            let mut state = Fusion2DramState::new();
+            let _updates = plan_fusion2_dram_direct(&mut state, brightness, &colors?)?;
+            refuse_fusion2_dram()?;
+            Ok(true)
+        }
+        [command, confirmation, brightness, color]
+            if command == "set-gigabyte-fusion2-dram-static"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_fusion2_dram()?;
+            let brightness = parse_fusion2_dram_brightness(brightness)?;
+            let mut state = Fusion2DramState::new();
+            let _update = state.set_effect(0, 0x01, brightness, 0, parse_rgb(color)?);
+            refuse_fusion2_dram()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-gigabyte-fusion2-dram-off"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_fusion2_dram()?;
+            let mut state = Fusion2DramState::new();
+            let _update = state.set_effect(0, 0x00, 0, 0, Rgb8::BLACK);
+            refuse_fusion2_dram()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_fusion_gpu_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion-gpu\n  \
+         openrustygb set-gigabyte-fusion-gpu --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-gigabyte-fusion-gpu-mode --confirm-reversible-write <direct|breathing|flashing|dual-flashing|color-cycle|spectrum-cycle> <speed> <brightness>\n  \
+         openrustygb save-gigabyte-fusion-gpu --confirm-persistent-write <direct|breathing|flashing|dual-flashing|color-cycle|spectrum-cycle> <speed> <brightness>"
+    );
+}
+
+fn enumerate_fusion_gpu() -> Result<Vec<&'static FusionGpuDetector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        found.extend(match_fusion_gpu(FusionGpuPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        }));
+    }
+    Ok(found)
+}
+
+fn one_fusion_gpu() -> Result<&'static FusionGpuDetector, Box<dyn Error>> {
+    let found = enumerate_fusion_gpu()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "Gigabyte RGB Fusion GPU PCI candidate not found".into(),
+            _ => "more than one Gigabyte RGB Fusion GPU candidate found; refusing to choose".into(),
+        });
+    };
+    Ok(*row)
+}
+
+fn probe_fusion_gpu() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_fusion_gpu()?;
+    if found.is_empty() {
+        println!("No Gigabyte RGB Fusion GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} I2C address {:02X}",
+            row.name,
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+            row.address
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; the 0xAB identity sequence was not sent and no SMBus port was opened."
+    );
+    Ok(())
+}
+
+fn parse_fusion_gpu_byte(text: &str, field: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| format!("Gigabyte RGB Fusion GPU {field} must be a number from 0 to 255"))?;
+    u8::try_from(value).map_err(|_| {
+        format!("Gigabyte RGB Fusion GPU {field} must be a number from 0 to 255").into()
+    })
+}
+
+fn refuse_fusion_gpu() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gigabyte RGB Fusion GPU lighting uses SMBus send-byte transfers; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_fusion_gpu_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color]
+            if command == "set-gigabyte-fusion-gpu"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let row = one_fusion_gpu()?;
+            let _bytes = fusion_gpu_color(row.address, parse_rgb(color)?);
+            refuse_fusion_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, brightness]
+            if command == "set-gigabyte-fusion-gpu-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = FusionGpuMode::from_name(mode)
+                .ok_or_else(|| format!("unknown Gigabyte RGB Fusion GPU mode {mode}"))?;
+            let row = one_fusion_gpu()?;
+            let speed = parse_fusion_gpu_byte(speed, "speed")?;
+            let brightness = parse_fusion_gpu_byte(brightness, "brightness")?;
+            let _bytes = fusion_gpu_mode(row.address, mode.wire(), speed, brightness);
+            refuse_fusion_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, brightness]
+            if command == "save-gigabyte-fusion-gpu"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let mode = FusionGpuMode::from_name(mode)
+                .ok_or_else(|| format!("unknown Gigabyte RGB Fusion GPU mode {mode}"))?;
+            let row = one_fusion_gpu()?;
+            let speed = parse_fusion_gpu_byte(speed, "speed")?;
+            let brightness = parse_fusion_gpu_byte(brightness, "brightness")?;
+            let _bytes = fusion_gpu_save(row.address, mode.wire(), speed, brightness);
+            refuse_fusion_gpu()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_fusion_smbus_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-fusion\n  \
+         openrustygb set-gigabyte-fusion --confirm-reversible-write <motherboard|header> <raw-mode> RRGGBB\n  \
+         openrustygb set-gigabyte-fusion-mode --confirm-reversible-write <direct|breathing|flashing> <speed>"
+    );
+}
+
+fn enumerate_fusion_smbus() -> Result<Vec<PciSubsystemVendor>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if fusion_smbus_matches(vendor, device, subvendor) {
+            found.push((vendor, device, subvendor));
+        }
+    }
+    Ok(found)
+}
+
+fn one_fusion_smbus() -> Result<(), Box<dyn Error>> {
+    match enumerate_fusion_smbus()?.len() {
+        0 => Err("Gigabyte RGB Fusion SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err(
+            "more than one Gigabyte RGB Fusion SMBus candidate found; refusing to choose".into(),
+        ),
+    }
+}
+
+fn probe_fusion_smbus() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_fusion_smbus()?;
+    if found.is_empty() {
+        println!("No Gigabyte RGB Fusion SMBus PCI candidate found.");
+    }
+    for (vendor, device, subvendor) in found {
+        println!(
+            "Found Gigabyte RGB Fusion SMBus PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X} address {FUSION_SMBUS_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; the quick write and register 0xF2 were not used, and no SMBus port was opened."
+    );
+    Ok(())
+}
+
+fn parse_fusion_smbus_byte(text: &str, field: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| format!("RGB Fusion {field} must be a number from 0 to 255"))?;
+    u8::try_from(value)
+        .map_err(|_| format!("RGB Fusion {field} must be a number from 0 to 255").into())
+}
+
+fn fusion_smbus_led(name: &str) -> Result<u8, Box<dyn Error>> {
+    match name {
+        "motherboard" => Ok(0),
+        "header" => Ok(1),
+        _ => Err(format!("unknown RGB Fusion zone {name}").into()),
+    }
+}
+
+fn refuse_fusion_smbus() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gigabyte RGB Fusion lighting uses SMBus byte-data; this command does not open an SMBus port or read the mode register"
+            .into(),
+    )
+}
+
+fn dispatch_fusion_smbus_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, raw_mode, color]
+            if command == "set-gigabyte-fusion" && confirmation == "--confirm-reversible-write" =>
+        {
+            let led = fusion_smbus_led(zone)?;
+            let raw_mode = parse_fusion_smbus_byte(raw_mode, "raw mode")?;
+            one_fusion_smbus()?;
+            let _planned = (
+                FUSION_SMBUS_ADDRESS,
+                fusion_smbus_color(led, parse_rgb(color)?, raw_mode),
+            );
+            refuse_fusion_smbus()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed]
+            if command == "set-gigabyte-fusion-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = FusionSmbusMode::from_name(mode)
+                .ok_or_else(|| format!("unknown RGB Fusion mode {mode}"))?;
+            let speed = parse_fusion_smbus_byte(speed, "speed")?;
+            one_fusion_smbus()?;
+            let _planned = (
+                FUSION_SMBUS_ADDRESS,
+                fusion_smbus_mode(mode.value(), speed)?,
+            );
+            refuse_fusion_smbus()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_gigabyte_superio_usage() {
+    eprintln!(
+        "  openrustygb probe-gigabyte-superio\n  \
+         openrustygb set-gigabyte-superio --confirm-reversible-write <2e|4e> RRGGBB\n  \
+         openrustygb set-gigabyte-superio-mode --confirm-reversible-write <2e|4e> <direct|static|rainbow|breathing|flashing>"
+    );
+}
+
+fn probe_gigabyte_superio() {
+    let vendor = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_vendor");
+    let board = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_name");
+    match (vendor, board) {
+        (Some(vendor), Some(board)) if gigabyte_superio_board(&vendor, &board) => {
+            println!(
+                "DMI board {board} matches Gigabyte Super I/O RGB. Candidate ports are 0x2E and 0x4E. SuperIO was not entered, so the ITE8688 id was not read."
+            );
+        }
+        _ => println!("No Gigabyte Super I/O RGB DMI candidate found."),
+    }
+    println!(
+        "Probe read DMI sysfs only; SuperIO was not entered and no index register was written."
+    );
+}
+
+fn require_gigabyte_superio_board() -> Result<(), Box<dyn Error>> {
+    let vendor = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_vendor")
+        .ok_or("Gigabyte Super I/O DMI board vendor was not readable")?;
+    let board = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_name")
+        .ok_or("Gigabyte Super I/O DMI board name was not readable")?;
+    if gigabyte_superio_board(&vendor, &board) {
+        Ok(())
+    } else {
+        Err("Gigabyte Super I/O DMI board does not match".into())
+    }
+}
+
+fn refuse_gigabyte_superio() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Gigabyte Super I/O RGB writes index and data ports; this command does not enter SuperIO"
+            .into(),
+    )
+}
+
+fn dispatch_gigabyte_superio_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, address, color]
+            if command == "set-gigabyte-superio"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let address = parse_gigabyte_superio_address(address)?;
+            require_gigabyte_superio_board()?;
+            let _ops = gigabyte_superio_color(address, &[parse_rgb(color)?])?;
+            refuse_gigabyte_superio()?;
+            Ok(true)
+        }
+        [command, confirmation, address, mode]
+            if command == "set-gigabyte-superio-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let address = parse_gigabyte_superio_address(address)?;
+            let mode = GigabyteSuperIoMode::from_name(mode)
+                .ok_or_else(|| format!("unknown Gigabyte Super I/O mode {mode}"))?;
+            require_gigabyte_superio_board()?;
+            let _ops = gigabyte_superio_mode(address, mode.value());
+            refuse_gigabyte_superio()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_seagate_usage() {
+    eprintln!(
+        "  openrustygb probe-seagate\n  \
+         openrustygb set-seagate --confirm-reversible-write <direct|flashing|breathing|spectrum> <6-RRGGBB>\n  \
+         openrustygb save-seagate --confirm-persistent-write <direct|flashing|breathing|spectrum> <6-RRGGBB>"
+    );
+}
+
+fn scsi_sysfs_token(index: u32, name: &str) -> Option<String> {
+    let path = format!("/sys/class/scsi_generic/sg{index}/device/{name}");
+    let bytes = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let end = text.find(['\n', '\r']).unwrap_or(text.len());
+    Some(text[..end].to_string())
+}
+
+fn enumerate_seagate() -> Vec<u32> {
+    let mut found = Vec::new();
+    for index in 0..256 {
+        let Some(vendor) = scsi_sysfs_token(index, "vendor") else {
+            break;
+        };
+        let Some(product) = scsi_sysfs_token(index, "model") else {
+            break;
+        };
+        if seagate_matches(&vendor, &product) {
+            found.push(index);
+        }
+    }
+    found
+}
+
+fn probe_seagate() {
+    let found = enumerate_seagate();
+    if found.is_empty() {
+        println!("No Seagate FireCuda HDD SCSI candidate found.");
+    }
+    for index in found {
+        println!("Found Seagate FireCuda HDD at /dev/sg{index}.");
+    }
+    println!(
+        "Probe read SCSI generic sysfs only; no /dev/sg device was opened and no command was written."
+    );
+}
+
+fn require_one_seagate() -> Result<(), Box<dyn Error>> {
+    match enumerate_seagate().len() {
+        0 => Err("Seagate FireCuda HDD was not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Seagate FireCuda HDD found; refusing to choose".into()),
+    }
+}
+
+fn refuse_seagate() -> Result<(), Box<dyn Error>> {
+    Err("Seagate FireCuda lighting is a SCSI SetLed command; this command does not open a SCSI device".into())
+}
+
+fn seagate_colors(colors: &[String]) -> Result<Vec<Rgb8>, Box<dyn Error>> {
+    colors.iter().map(|value| parse_rgb(value)).collect()
+}
+
+fn dispatch_seagate_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let (command, confirmation, rest) = match args {
+        [command, confirmation, rest @ ..]
+            if command == "set-seagate" && confirmation == "--confirm-reversible-write" =>
+        {
+            (command.as_str(), confirmation.as_str(), rest)
+        }
+        [command, confirmation, rest @ ..]
+            if command == "save-seagate" && confirmation == "--confirm-persistent-write" =>
+        {
+            (command.as_str(), confirmation.as_str(), rest)
+        }
+        _ => return Ok(false),
+    };
+    let _ = confirmation;
+    let [mode, colors @ ..] = rest else {
+        return Err("Seagate FireCuda requires a mode and six colors".into());
+    };
+    let Some(mode) = seagate_mode_name(mode) else {
+        return Err("Seagate mode must be direct, flashing, breathing, or spectrum".into());
+    };
+    require_one_seagate()?;
+    let save = command == "save-seagate";
+    let _commands = plan_seagate(mode, &seagate_colors(colors)?, save)?;
+    refuse_seagate()?;
+    Ok(true)
+}
+
+fn print_debug_usage() {
+    eprintln!(
+        "  openrustygb probe-debug [settings.json]\n  \
+         openrustygb set-debug --confirm-reversible-write <settings.json> <RRGGBB-per-LED>"
+    );
+}
+
+fn probe_debug(path: Option<&str>) -> Result<(), Box<dyn Error>> {
+    let devices = match path {
+        None => Vec::new(),
+        Some(path) => {
+            let text = std::fs::read_to_string(path)?;
+            parse_debug_settings_str(&text)?
+        }
+    };
+    if devices.is_empty() {
+        println!("No Debug Controllers configured (settings key {DEBUG_SETTINGS_KEY}).");
+    } else {
+        for device in &devices {
+            println!(
+                "Found {} ({:?}) {} LEDs at {}",
+                device.name,
+                device.device_type,
+                device.led_count(),
+                device.location
+            );
+        }
+    }
+    println!(
+        "Probe completed by parsing settings only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_debug(path: &str, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let text = std::fs::read_to_string(path)?;
+    let devices = parse_debug_settings_str(&text)?;
+    match devices.as_slice() {
+        [] => Err("Debug lighting device not found".into()),
+        [device] => {
+            apply_debug_direct(device, colors)?;
+            println!("Applied one explicitly confirmed reversible Debug Direct update.");
+            Ok(())
+        }
+        _ => Err("more than one Debug device found; refusing to choose".into()),
+    }
+}
+
+fn dispatch_debug_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, path, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-debug" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_debug(path, &colors?)?;
+    Ok(true)
+}
+
+fn print_lenovo_usb_usage() {
+    eprintln!(
+        "  openrustygb probe-lenovo-usb\n  \
+         openrustygb set-lenovo-usb --confirm-reversible-write <RRGGBB>"
+    );
+}
+
+fn probe_lenovo_usb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_lenovo_usb(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:?} {:04X}:{:04X} interface {}",
+                detector.name,
+                detector.kind,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Lenovo USB lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_lenovo_usb(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_lenovo_usb,
+        "Lenovo USB lighting endpoint not found",
+        "more than one Lenovo USB endpoint found; refusing to choose",
+    )?;
+    let detector = match_lenovo_usb(endpoint).ok_or("Lenovo USB matcher missing after match")?;
+    match detector.kind {
+        LenovoKind::LegionUsb => {
+            let mut leds = Vec::with_capacity(colors.len());
+            for (index, _) in colors.iter().enumerate() {
+                let id = u8::try_from(index)
+                    .map_err(|_| "Lenovo USB LED id does not fit in one byte")?;
+                leds.push(ZoneLed { zone: 0, id });
+            }
+            let mut io = HidOutput::<192>::open_matching(endpoint, detector.matcher)?;
+            apply_legion_usb(&mut io, &leds, colors)?;
+        }
+        LenovoKind::LegionGen7_8 => {
+            let leds: Vec<u16> = (0..colors.len())
+                .map(u16::try_from)
+                .collect::<Result<_, _>>()
+                .map_err(|_| "Lenovo Gen7 LED index does not fit in u16")?;
+            let mut io = HidOutput::<960>::open_matching(endpoint, detector.matcher)?;
+            apply_legion_gen7_8(&mut io, endpoint.product_id, 0, &leds, colors)?;
+        }
+        LenovoKind::FourZone => {
+            let mut io = HidOutput::<33>::open_matching(endpoint, detector.matcher)?;
+            apply_four_zone(&mut io, FOUR_ZONE_BRIGHTNESS_HIGH, colors)?;
+        }
+        LenovoKind::M300 => {
+            let mode = match colors.len() {
+                0 => M300Mode::Off,
+                2 => M300Mode::Breathing,
+                _ => M300Mode::Static,
+            };
+            let mut io = HidOutput::<65>::open_matching(endpoint, detector.matcher)?;
+            apply_m300(&mut io, mode, 0x64, colors)?;
+        }
+        LenovoKind::K510 => {
+            let mut io = HidOutput::<64>::open_matching(endpoint, detector.matcher)?;
+            apply_k510(
+                &mut io,
+                K510_MODE_NORMAL,
+                ModeColorMode::ModeSpecific,
+                colors,
+                2,
+                2,
+                MODE_DIRECTION_LEFT,
+            )?;
+        }
+    }
+    println!("Applied one explicitly confirmed reversible Lenovo USB lighting update.");
+    Ok(())
+}
+
+fn dispatch_lenovo_usb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-lenovo-usb" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_lenovo_usb(&colors?)?;
+    Ok(true)
+}
+
+fn print_cooler_master_usage() {
+    eprintln!(
+        "  openrustygb probe-cooler-master\n  \
+         openrustygb set-cooler-master --confirm-reversible-write <RRGGBB>"
+    );
+}
+
+fn probe_cooler_master() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_cooler_master(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:?} {:04X}:{:04X} interface {}",
+                detector.name,
+                detector.kind,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Cooler Master lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn cooler_master_request(
+    kind: CoolerMasterKind,
+    product_id: u16,
+    colors: &[Rgb8],
+) -> CoolerMasterRequest<'_> {
+    match kind {
+        CoolerMasterKind::KeyboardV1 => CoolerMasterRequest::KeyboardV1(colors),
+        CoolerMasterKind::KeyboardV2 => CoolerMasterRequest::KeyboardV2 { product_id, colors },
+        CoolerMasterKind::Argb => CoolerMasterRequest::Argb {
+            ports: [colors, &[], &[], &[]],
+            header: Rgb8::BLACK,
+        },
+        CoolerMasterKind::SmallArgb => CoolerMasterRequest::SmallArgb(colors),
+        CoolerMasterKind::ArgbGen2A1 => CoolerMasterRequest::ArgbGen2A1 {
+            channels: [colors, &[], &[]],
+        },
+        CoolerMasterKind::Rgb => CoolerMasterRequest::Rgb(colors),
+        CoolerMasterKind::Mouse530 | CoolerMasterKind::Mouse7xx => {
+            CoolerMasterRequest::Mouse { product_id, colors }
+        }
+        CoolerMasterKind::Mouse711 => CoolerMasterRequest::Mouse711(colors),
+        CoolerMasterKind::Mouse712 => CoolerMasterRequest::Mouse712(colors),
+        CoolerMasterKind::Mousemat => CoolerMasterRequest::Mousemat(colors),
+        CoolerMasterKind::Gpu6000 => CoolerMasterRequest::Gpu {
+            radeon_6900: false,
+            colors,
+            brightness: GPU_DIRECT_BRIGHTNESS,
+        },
+        CoolerMasterKind::Gpu6900 => CoolerMasterRequest::Gpu {
+            radeon_6900: true,
+            colors,
+            brightness: GPU_DIRECT_BRIGHTNESS,
+        },
+        CoolerMasterKind::Monitor => CoolerMasterRequest::Monitor(colors),
+        CoolerMasterKind::Gd160 => CoolerMasterRequest::Gd160(colors),
+    }
+}
+
+fn set_cooler_master(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_cooler_master,
+        "Cooler Master lighting endpoint not found",
+        "more than one Cooler Master endpoint found; refusing to choose",
+    )?;
+    let detector =
+        match_cooler_master(endpoint).ok_or("Cooler Master matcher missing after match")?;
+    let request = cooler_master_request(detector.kind, endpoint.product_id, colors);
+    let mut io = HidOutput::<COOLER_MASTER_REPORT_LEN>::open_matching(endpoint, detector.matcher)?;
+    apply_cooler_master(&mut io, &request)?;
+    println!("Applied one explicitly confirmed reversible Cooler Master Direct update.");
+    Ok(())
+}
+
+fn dispatch_cooler_master_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-cooler-master" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_cooler_master(&colors?)?;
+    Ok(true)
+}
+
+fn print_qmk_usage() {
+    eprintln!(
+        "  openrustygb probe-qmk\n  \
+         openrustygb set-qmk --confirm-reversible-write <RRGGBB>"
+    );
+}
+
+fn probe_qmk() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(detector) = match_qmk(endpoint) {
+            count += 1;
+            println!(
+                "Found {} {:?} {:04X}:{:04X} interface {}",
+                detector.name,
+                detector.kind,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No QMK lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn set_qmk(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        |endpoint| match_qmk(endpoint).is_some(),
+        "QMK lighting endpoint not found",
+        "more than one QMK endpoint found; refusing to choose",
+    )?;
+    let detector = match_qmk(endpoint).ok_or("QMK matcher missing after match")?;
+    let mut io = HidOutput::<33>::open_matching(endpoint, detector.matcher)?;
+    match detector.kind {
+        QmkKind::Keychron => apply_keychron_direct(&mut io, colors)?,
+        QmkKind::Vial => apply_vial_direct(&mut io, colors)?,
+        QmkKind::OpenRgbRev9
+        | QmkKind::OpenRgbRevB
+        | QmkKind::OpenRgbRevD
+        | QmkKind::OpenRgbRevE => {
+            return Err(
+                "OpenRGB protocol boards are selected from settings, not a static detector".into(),
+            );
+        }
+    }
+    println!("Applied one explicitly confirmed reversible QMK Direct update.");
+    Ok(())
+}
+
+fn dispatch_qmk_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-qmk" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_qmk(&colors?)?;
+    Ok(true)
+}
+
+fn print_palit_usage() {
+    eprintln!(
+        "  openrustygb probe-palit-gpu\n  \
+         openrustygb set-palit-gpu --confirm-reversible-write RRGGBB"
+    );
+}
+
+/// Vendor, device, subsystem vendor, and subsystem device.
+type PciSubsystemIds = (u16, u16, u16, u16);
+
+/// Vendor, device, and subsystem vendor.
+type PciSubsystemVendor = (u16, u16, u16);
+
+fn pci_hex(text: &str) -> Option<u16> {
+    u16::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
+}
+
+fn enumerate_palit_candidates() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_palit(PalitPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_palit() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_palit_candidates()?;
+    if found.is_empty() {
+        println!("No Palit GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_palit(PalitPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("Palit GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {PALIT_I2C_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no SMBus port was opened and no identity byte was read."
+    );
+    Ok(())
+}
+
+fn set_palit(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let found = enumerate_palit_candidates()?;
+    match found.len() {
+        0 => return Err("Palit GPU PCI candidate not found".into()),
+        1 => {}
+        _ => return Err("more than one Palit GPU found; refusing to choose".into()),
+    }
+    let &[color] = colors else {
+        return Err(format!("Palit Direct requires {PALIT_LED_COUNT} color").into());
+    };
+    let _packet = palit_direct_block(color);
+    Err("Palit Direct is an SMBus port 1 block write; this command does not open an I2C bus".into())
+}
+
+fn dispatch_palit_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-palit-gpu" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_palit(&colors?)?;
+    Ok(true)
+}
+
+fn print_colorful_usage() {
+    eprintln!(
+        "  openrustygb probe-colorful-gpu\n  \
+         openrustygb set-colorful-gpu --confirm-reversible-write RRGGBB"
+    );
+}
+
+fn enumerate_colorful_candidates() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_colorful(ColorfulPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_colorful() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_colorful_candidates()?;
+    if found.is_empty() {
+        println!("No Colorful GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_colorful(ColorfulPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("Colorful GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {COLORFUL_I2C_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no I2C bus was opened and no handshake was sent."
+    );
+    Ok(())
+}
+
+fn set_colorful(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let found = enumerate_colorful_candidates()?;
+    let subdevice = match found.as_slice() {
+        [] => return Err("Colorful GPU PCI candidate not found".into()),
+        [(_vendor, _device, _subvendor, subdevice)] => *subdevice,
+        _ => return Err("more than one Colorful GPU found; refusing to choose".into()),
+    };
+    let &[color] = colors else {
+        return Err(format!("Colorful Direct requires {COLORFUL_LED_COUNT} color").into());
+    };
+    let _packet_len = if colorful_uses_v2(subdevice) {
+        colorful_direct_v2(color).len()
+    } else {
+        colorful_direct_v1(color).len()
+    };
+    Err("Colorful Direct is a raw I2C write; this command does not open an I2C bus".into())
+}
+
+fn print_colorful_turing_usage() {
+    eprintln!(
+        "  openrustygb probe-colorful-turing\n  \
+         openrustygb set-colorful-turing --confirm-reversible-write RRGGBB\n  \
+         openrustygb save-colorful-turing --confirm-persistent-write RRGGBB\n  \
+         openrustygb set-colorful-turing-off --confirm-reversible-write\n  \
+         openrustygb set-colorful-turing-rainbow --confirm-reversible-write\n  \
+         openrustygb set-colorful-turing-breath --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-colorful-turing-display --confirm-reversible-write RRGGBB"
+    );
+}
+
+fn enumerate_colorful_turing() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_colorful_turing(ColorfulTuringPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_colorful_turing() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_colorful_turing()?;
+    if found.is_empty() {
+        println!("No Colorful Turing GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_colorful_turing(ColorfulTuringPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("Colorful Turing GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {COLORFUL_TURING_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no I2C port was opened and no register was written."
+    );
+    Ok(())
+}
+
+fn require_one_colorful_turing() -> Result<(), Box<dyn Error>> {
+    match enumerate_colorful_turing()?.len() {
+        0 => Err("Colorful Turing GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one Colorful Turing GPU found; refusing to choose".into()),
+    }
+}
+
+fn refuse_colorful_turing() -> Result<(), Box<dyn Error>> {
+    Err(
+        "Colorful Turing lighting is a raw I2C write; this command does not open an I2C port"
+            .into(),
+    )
+}
+
+fn dispatch_colorful_turing_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color]
+            if command == "set-colorful-turing" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_colorful_turing()?;
+            let _packet = colorful_turing_direct(parse_rgb(color)?, false);
+            refuse_colorful_turing()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "save-colorful-turing"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            require_one_colorful_turing()?;
+            let _packet = colorful_turing_direct(parse_rgb(color)?, true);
+            refuse_colorful_turing()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-colorful-turing-off"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_colorful_turing()?;
+            let _packet = colorful_turing_off();
+            refuse_colorful_turing()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-colorful-turing-rainbow"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_colorful_turing()?;
+            let _packet = colorful_turing_rainbow();
+            refuse_colorful_turing()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-colorful-turing-breath"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_colorful_turing()?;
+            let _packet = colorful_turing_breath(parse_rgb(color)?);
+            refuse_colorful_turing()?;
+            Ok(true)
+        }
+        [command, confirmation, color]
+            if command == "set-colorful-turing-display"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_colorful_turing()?;
+            let _packet = colorful_turing_display(parse_rgb(color)?);
+            refuse_colorful_turing()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_manli_usage() {
+    eprintln!(
+        "  openrustygb probe-manli-gpu\n  \
+         openrustygb set-manli-gpu --confirm-persistent-write <static|breathing|strobing> <speed> <brightness> RRGGBB\n  \
+         openrustygb set-manli-gpu --confirm-persistent-write <wave|rainbow|cycle> <speed> <brightness>\n  \
+         openrustygb set-manli-gpu-off --confirm-persistent-write"
+    );
+}
+
+fn enumerate_manli() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_manli(ManliPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_manli_gpu() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_manli()?;
+    if found.is_empty() {
+        println!("No MANLI Gallardo GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        println!(
+            "Found MANLI Gallardo PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {MANLI_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; the firmware query was not sent, so the zone count was not confirmed, and no I2C port was opened."
+    );
+    Ok(())
+}
+
+fn require_one_manli() -> Result<(), Box<dyn Error>> {
+    match enumerate_manli()?.len() {
+        0 => Err("MANLI Gallardo GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one MANLI Gallardo GPU found; refusing to choose".into()),
+    }
+}
+
+fn parse_manli_byte(text: &str, field: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| format!("MANLI GPU {field} must be a number from 0 to 255"))?;
+    u8::try_from(value)
+        .map_err(|_| format!("MANLI GPU {field} must be a number from 0 to 255").into())
+}
+
+fn refuse_manli() -> Result<(), Box<dyn Error>> {
+    Err(
+        "MANLI GPU lighting is a 30-byte SMBus block at register 0xA0 and saves each update; this command does not open an I2C port"
+            .into(),
+    )
+}
+
+fn dispatch_manli_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation]
+            if command == "set-manli-gpu-off" && confirmation == "--confirm-persistent-write" =>
+        {
+            require_one_manli()?;
+            let _packet = manli_off_packet();
+            refuse_manli()?;
+            Ok(true)
+        }
+        [command, confirmation, rest @ ..]
+            if command == "set-manli-gpu" && confirmation == "--confirm-persistent-write" =>
+        {
+            require_one_manli()?;
+            let (mode_name, speed_text, brightness_text, color_text) = match rest {
+                [mode, speed, brightness, color] => (
+                    mode.as_str(),
+                    speed.as_str(),
+                    brightness.as_str(),
+                    Some(color.as_str()),
+                ),
+                [mode, speed, brightness] => {
+                    (mode.as_str(), speed.as_str(), brightness.as_str(), None)
+                }
+                _ => {
+                    return Err(
+                        "MANLI GPU requires a mode, speed, brightness, and a color for static, breathing, and strobing"
+                            .into(),
+                    );
+                }
+            };
+            let Some(mode) = manli_mode_name(mode_name) else {
+                return Err(
+                    "MANLI GPU mode must be static, breathing, wave, strobing, rainbow, or cycle"
+                        .into(),
+                );
+            };
+            let speed = parse_manli_byte(speed_text, "speed")?;
+            let brightness = parse_manli_byte(brightness_text, "brightness")?;
+            let colors = if manli_uses_color(mode) {
+                let Some(color) = color_text else {
+                    return Err(
+                        "MANLI GPU static, breathing, and strobing require one color".into(),
+                    );
+                };
+                vec![parse_rgb(color)?]
+            } else if color_text.is_some() {
+                return Err("MANLI GPU wave, rainbow, and cycle do not take a color".into());
+            } else {
+                Vec::new()
+            };
+            let _packet =
+                manli_mode_packet(true, mode, manli_selected_color(&colors), speed, brightness);
+            refuse_manli()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_colorful_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-colorful-gpu" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_colorful(&colors?)?;
+    Ok(true)
+}
+
+fn print_vengeance_usage() {
+    eprintln!(
+        "  openrustygb probe-corsair-vengeance\n  \
+         openrustygb set-corsair-vengeance --confirm-reversible-write <i2c-address-hex> RRGGBB"
+    );
+}
+
+fn probe_vengeance() {
+    println!(
+        "Corsair Vengeance detector {VENGEANCE_DETECTOR}: JEDEC {VENGEANCE_JEDEC:04X}, SPD type {VENGEANCE_SPD_DDR4}."
+    );
+    println!(
+        "Candidate RGB addresses are the SPD address plus 8, and the SPD address minus 0x40 plus 8."
+    );
+    println!(
+        "Probe completed without opening an SMBus port, sending a quick write, or reading identity bytes."
+    );
+}
+
+fn set_vengeance(address: &str, colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let address = u8::from_str_radix(address.trim().trim_start_matches("0x"), 16)
+        .map_err(|_| "Corsair Vengeance I2C address must be a hex byte")?;
+    let &[color] = colors else {
+        return Err(format!("Corsair Vengeance requires {VENGEANCE_LED_COUNT} color").into());
+    };
+    let _commands = vengeance_color_commands(color);
+    Err(format!(
+        "Corsair Vengeance color is five SMBus byte writes at {address:02X}; this command does not open an SMBus port"
+    )
+    .into())
+}
+
+fn dispatch_vengeance_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, address, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-vengeance" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_vengeance(address, &colors?)?;
+    Ok(true)
+}
+
+fn print_evga_pascal_usage() {
+    eprintln!(
+        "  openrustygb probe-evga-pascal\n  \
+         openrustygb set-evga-pascal --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-evga-pascal-mode --confirm-reversible-write <off|direct|rainbow|breathing>\n  \
+         openrustygb save-evga-pascal --confirm-persistent-write"
+    );
+}
+
+fn enumerate_evga_pascal() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_evga_pascal(EvgaPascalPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_evga_pascal() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_evga_pascal()?;
+    if found.is_empty() {
+        println!("No EVGA Pascal GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_evga_pascal(EvgaPascalPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("EVGA Pascal GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {EVGA_PASCAL_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no SMBus port was opened and no register was read."
+    );
+    Ok(())
+}
+
+fn require_one_evga_pascal() -> Result<(), Box<dyn Error>> {
+    match enumerate_evga_pascal()?.len() {
+        0 => Err("EVGA Pascal GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one EVGA Pascal GPU found; refusing to choose".into()),
+    }
+}
+
+fn set_evga_pascal(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    require_one_evga_pascal()?;
+    let &[color] = colors else {
+        return Err(format!("EVGA Pascal requires {EVGA_PASCAL_LED_COUNT} color").into());
+    };
+    let _commands = evga_pascal_colors(color);
+    Err(
+        "EVGA Pascal color is three SMBus byte writes; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn set_evga_pascal_mode(name: &str) -> Result<(), Box<dyn Error>> {
+    require_one_evga_pascal()?;
+    let mode = EvgaPascalMode::parse(name)
+        .ok_or("EVGA Pascal mode must be off, direct, rainbow, or breathing")?;
+    let _command = evga_pascal_mode(mode);
+    Err("EVGA Pascal mode is one SMBus byte write; this command does not open an SMBus port".into())
+}
+
+fn save_evga_pascal() -> Result<(), Box<dyn Error>> {
+    require_one_evga_pascal()?;
+    let _command = evga_pascal_save();
+    Err("EVGA Pascal save writes register 0x23; this command does not open an SMBus port".into())
+}
+
+fn dispatch_evga_pascal_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-evga-pascal" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_evga_pascal(&colors?)?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-evga-pascal-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_evga_pascal_mode(mode)?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-evga-pascal" && confirmation == "--confirm-persistent-write" =>
+        {
+            save_evga_pascal()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_evga_acx30_usage() {
+    eprintln!(
+        "  openrustygb probe-evga-acx30\n  \
+         openrustygb set-evga-acx30-color --confirm-persistent-write RRGGBB\n  \
+         openrustygb set-evga-acx30 --confirm-persistent-write <off|static|spectrum|breathing> <speed> RRGGBB"
+    );
+}
+
+fn enumerate_evga_acx30() -> Result<Vec<PciSubsystemVendor>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if evga_acx30_bus(vendor, device, subvendor) {
+            found.push((vendor, device, subvendor));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_evga_acx30() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_evga_acx30()?;
+    if found.is_empty() {
+        println!("No EVGA ACX 30 SMBus PCI candidate found.");
+    }
+    for (vendor, device, subvendor) in found {
+        println!(
+            "EVGA SMBus PCI {vendor:04X}:{device:04X} subsystem vendor {subvendor:04X} address {EVGA_ACX30_ADDRESS:02X} matches the motherboard bus filter."
+        );
+    }
+    println!(
+        "Probe read PCI sysfs only; the ACX 30 quick write and register 0x01 read were not performed, and no SMBus port was opened."
+    );
+    Ok(())
+}
+
+fn require_one_evga_acx30() -> Result<(), Box<dyn Error>> {
+    match enumerate_evga_acx30()?.len() {
+        0 => Err("EVGA ACX 30 SMBus PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one EVGA ACX 30 SMBus candidate found; refusing to choose".into()),
+    }
+}
+
+fn parse_evga_acx30_speed(text: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| "EVGA ACX 30 speed must be a number from 0 to 255".to_string())?;
+    u8::try_from(value).map_err(|_| "EVGA ACX 30 speed must be a number from 0 to 255".into())
+}
+
+fn refuse_evga_acx30() -> Result<(), Box<dyn Error>> {
+    Err(
+        "EVGA ACX 30 lighting writes SMBus registers and saves each update; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_evga_acx30_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color]
+            if command == "set-evga-acx30-color"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            require_one_evga_acx30()?;
+            let _ops = evga_acx30_color(parse_rgb(color)?);
+            refuse_evga_acx30()?;
+            Ok(true)
+        }
+        [command, confirmation, mode, speed, color]
+            if command == "set-evga-acx30" && confirmation == "--confirm-persistent-write" =>
+        {
+            require_one_evga_acx30()?;
+            let Some(mode) = evga_acx30_mode_name(mode) else {
+                return Err("EVGA ACX 30 mode must be off, static, spectrum, or breathing".into());
+            };
+            let _ops = evga_acx30_mode(mode, parse_evga_acx30_speed(speed)?, &[parse_rgb(color)?]);
+            refuse_evga_acx30()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_evga_gp102_usage() {
+    eprintln!(
+        "  openrustygb probe-evga-gp102\n  \
+         openrustygb set-evga-gp102 --confirm-reversible-write <nameplate|backplate-kingpin|backplate-ftw3> RRGGBB\n  \
+         openrustygb set-evga-gp102-mode --confirm-reversible-write <nameplate|backplate-kingpin|backplate-ftw3> <off|direct>"
+    );
+}
+
+fn enumerate_evga_gp102() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_evga_gp102(EvgaGp102PciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_evga_gp102() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_evga_gp102()?;
+    if found.is_empty() {
+        println!("No EVGA GP102 GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_evga_gp102(EvgaGp102PciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("EVGA GP102 GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X}. Zone discovery was not performed."
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only. Registered I2C address {EVGA_GP102_REGISTERED_ADDRESS:02X} is ignored. No SMBus port was opened and register 0x04 was not read."
+    );
+    Ok(())
+}
+
+fn require_one_evga_gp102() -> Result<(), Box<dyn Error>> {
+    match enumerate_evga_gp102()?.len() {
+        0 => Err("EVGA GP102 GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one EVGA GP102 GPU found; refusing to choose".into()),
+    }
+}
+
+fn refuse_evga_gp102() -> Result<(), Box<dyn Error>> {
+    Err(
+        "EVGA GP102 lighting writes SMBus byte registers; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_evga_gp102_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, zone, color]
+            if command == "set-evga-gp102" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_evga_gp102()?;
+            let Some(zone) = evga_gp102_zone(zone) else {
+                return Err(
+                    "EVGA GP102 zone must be nameplate, backplate-kingpin, or backplate-ftw3"
+                        .into(),
+                );
+            };
+            let _commands = evga_gp102_colors(zone, parse_rgb(color)?, true);
+            refuse_evga_gp102()?;
+            Ok(true)
+        }
+        [command, confirmation, zone, mode]
+            if command == "set-evga-gp102-mode" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_evga_gp102()?;
+            let Some(zone) = evga_gp102_zone(zone) else {
+                return Err(
+                    "EVGA GP102 zone must be nameplate, backplate-kingpin, or backplate-ftw3"
+                        .into(),
+                );
+            };
+            let Some(mode) = evga_gp102_mode_name(mode) else {
+                return Err("EVGA GP102 mode must be off or direct".into());
+            };
+            let _write = (zone.address, evga_gp102_mode_write(mode));
+            refuse_evga_gp102()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_zotac_turing_usage() {
+    eprintln!(
+        "  openrustygb probe-zotac-turing\n  \
+         openrustygb set-zotac-turing --confirm-reversible-write <direct|flashing|wave|breathing|cycle> <speed-0-255> RRGGBB"
+    );
+}
+
+fn enumerate_zotac_turing() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_zotac_turing(ZotacTuringPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_zotac_turing() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_zotac_turing()?;
+    if found.is_empty() {
+        println!("No ZOTAC Turing GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_zotac_turing(ZotacTuringPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("ZOTAC Turing GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {ZOTAC_TURING_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no I2C bus was opened and the enable packet was not sent."
+    );
+    Ok(())
+}
+
+fn set_zotac_turing(
+    mode_name: &str,
+    speed_text: &str,
+    colors: &[Rgb8],
+) -> Result<(), Box<dyn Error>> {
+    match enumerate_zotac_turing()?.len() {
+        0 => return Err("ZOTAC Turing GPU PCI candidate not found".into()),
+        1 => {}
+        _ => return Err("more than one ZOTAC Turing GPU found; refusing to choose".into()),
+    }
+    let mode = ZotacTuringMode::parse(mode_name)
+        .ok_or("ZOTAC Turing mode must be direct, flashing, wave, breathing, or cycle")?;
+    let speed = speed_text
+        .parse::<u16>()
+        .map_err(|_| "ZOTAC Turing speed must be a number from 0 to 255")?;
+    let speed =
+        u8::try_from(speed).map_err(|_| "ZOTAC Turing speed must be a number from 0 to 255")?;
+    let &[color] = colors else {
+        return Err(format!("ZOTAC Turing requires {ZOTAC_TURING_LED_COUNT} color").into());
+    };
+    let _packet = zotac_turing_packet(mode.value(), color, speed);
+    Err("ZOTAC Turing mode is one raw I2C write plus a read-back; this command does not open an I2C bus".into())
+}
+
+fn dispatch_zotac_turing_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, mode, speed, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-zotac-turing" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_zotac_turing(mode, speed, &colors?)?;
+    Ok(true)
+}
+
+fn print_viper_steel_usage() {
+    eprintln!(
+        "  openrustygb probe-patriot-viper-steel\n  \
+         openrustygb set-patriot-viper-steel --confirm-reversible-write <5-RRGGBB>"
+    );
+}
+
+fn probe_viper_steel() {
+    println!(
+        "Patriot Viper Steel detector {VIPER_STEEL_NAME}: JEDEC {VIPER_STEEL_JEDEC:04X}, SPD type {VIPER_STEEL_SPD}, I2C address {VIPER_STEEL_ADDRESS:02X}."
+    );
+    println!(
+        "A stick matches when address {VIPER_STEEL_ADDRESS:02X} accepts a quick write and SPD manufacturer bytes are PDA1 followed by four zero bytes."
+    );
+    println!("Probe completed without opening an SMBus port or sending a quick write.");
+}
+
+fn set_viper_steel(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if viper_steel_writes(colors).is_err() {
+        return Err(format!("Patriot Viper Steel requires {VIPER_STEEL_LEDS} colors").into());
+    }
+    Err(format!(
+        "Patriot Viper Steel Direct is {VIPER_STEEL_LEDS} pairs of SMBus byte writes at {VIPER_STEEL_ADDRESS:02X}; this command does not open an SMBus port"
+    )
+    .into())
+}
+
+fn dispatch_viper_steel_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-patriot-viper-steel" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_viper_steel(&colors?)?;
+    Ok(true)
+}
+
+fn print_pny_lovelace_usage() {
+    eprintln!(
+        "  openrustygb probe-pny-lovelace\n  \
+         openrustygb set-pny-lovelace --confirm-reversible-write <3-RRGGBB>\n  \
+         openrustygb set-pny-lovelace-off --confirm-reversible-write\n  \
+         openrustygb set-pny-lovelace-cycle --confirm-reversible-write <speed> <brightness>\n  \
+         openrustygb set-pny-lovelace-wave --confirm-reversible-write <speed> <brightness>\n  \
+         openrustygb set-pny-lovelace-breath --confirm-reversible-write <speed> RRGGBB\n  \
+         openrustygb set-pny-lovelace-flash --confirm-reversible-write <speed> <brightness> RRGGBB"
+    );
+}
+
+fn enumerate_pny_lovelace() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_pny_lovelace(PnyLovelacePciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_pny_lovelace() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_pny_lovelace()?;
+    if found.is_empty() {
+        println!("No PNY Lovelace GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_pny_lovelace(PnyLovelacePciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("PNY Lovelace GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {PNY_LOVELACE_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no SMBus port was opened and no register was written."
+    );
+    Ok(())
+}
+
+fn require_one_pny_lovelace() -> Result<(), Box<dyn Error>> {
+    match enumerate_pny_lovelace()?.len() {
+        0 => Err("PNY Lovelace GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one PNY Lovelace GPU found; refusing to choose".into()),
+    }
+}
+
+fn parse_byte(text: &str, field: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| format!("PNY Lovelace {field} must be a number from 0 to 255"))?;
+    u8::try_from(value)
+        .map_err(|_| format!("PNY Lovelace {field} must be a number from 0 to 255").into())
+}
+
+fn refuse_pny_lovelace(_packet: [u8; 7]) -> Result<(), Box<dyn Error>> {
+    Err("PNY Lovelace lighting is a 7-byte SMBus block at register 0x02; this command does not open an SMBus port".into())
+}
+
+fn set_pny_lovelace(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    require_one_pny_lovelace()?;
+    let Ok(colors) = <[Rgb8; 3]>::try_from(colors) else {
+        return Err(format!("PNY Lovelace Direct requires {PNY_LOVELACE_LEDS} colors").into());
+    };
+    let packets = [
+        pny_lovelace_direct(0, colors[0]),
+        pny_lovelace_direct(1, colors[1]),
+        pny_lovelace_direct(2, colors[2]),
+    ];
+    refuse_pny_lovelace(packets[0])
+}
+
+fn dispatch_pny_lovelace_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-pny-lovelace" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_pny_lovelace(&colors?)?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-pny-lovelace-off"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_lovelace()?;
+            refuse_pny_lovelace(pny_lovelace_off())?;
+            Ok(true)
+        }
+        [command, confirmation, speed, brightness]
+            if (command == "set-pny-lovelace-cycle" || command == "set-pny-lovelace-wave")
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_lovelace()?;
+            let speed = parse_byte(speed, "speed")?;
+            let brightness = parse_byte(brightness, "brightness")?;
+            let packet = if command == "set-pny-lovelace-cycle" {
+                pny_lovelace_cycle(speed, brightness)
+            } else {
+                pny_lovelace_wave(speed, brightness)
+            };
+            refuse_pny_lovelace(packet)?;
+            Ok(true)
+        }
+        [command, confirmation, speed, color]
+            if command == "set-pny-lovelace-breath"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_lovelace()?;
+            let speed = parse_byte(speed, "speed")?;
+            refuse_pny_lovelace(pny_lovelace_breath(speed, parse_rgb(color)?))?;
+            Ok(true)
+        }
+        [command, confirmation, speed, brightness, color]
+            if command == "set-pny-lovelace-flash"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_lovelace()?;
+            let speed = parse_byte(speed, "speed")?;
+            let brightness = parse_byte(brightness, "brightness")?;
+            refuse_pny_lovelace(pny_lovelace_flash(speed, brightness, parse_rgb(color)?))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_msi_rgb_usage() {
+    eprintln!(
+        "  openrustygb probe-msi-rgb\n  \
+         openrustygb set-msi-rgb --confirm-reversible-write <2e|4e> RRGGBB"
+    );
+}
+
+fn msi_rgb_dmi_line(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.split(['\n', '\r']).next().unwrap_or("").to_string())
+}
+
+fn probe_msi_rgb() {
+    let vendor = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_vendor");
+    let board = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_name");
+    match (vendor, board) {
+        (Some(vendor), Some(board)) if msi_rgb_manufacturer(&vendor) => {
+            if let Some(row) = match_msi_rgb_board(&board) {
+                println!(
+                    "DMI board {board} matches MSI-RGB code {} invert {}; SuperIO was not entered, so the NCT6795 or NCT6797 id was not read.",
+                    row.code, row.invert
+                );
+            } else {
+                println!("No MSI-RGB DMI candidate found.");
+            }
+        }
+        _ => println!("No MSI-RGB DMI candidate found."),
+    }
+    println!(
+        "Probe read DMI sysfs only; SuperIO was not entered and no index register was written."
+    );
+}
+
+fn set_msi_rgb(address: &str, color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let address = parse_msi_rgb_address(address)?;
+    let vendor = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_vendor")
+        .ok_or("MSI-RGB DMI board vendor was not readable")?;
+    let board = msi_rgb_dmi_line("/sys/devices/virtual/dmi/id/board_name")
+        .ok_or("MSI-RGB DMI board name was not readable")?;
+    if !msi_rgb_manufacturer(&vendor) {
+        return Err("MSI-RGB manufacturer does not match".into());
+    }
+    let Some(row) = match_msi_rgb_board(&board) else {
+        return Err("MSI-RGB board id was not found".into());
+    };
+    let _plan = prepare_msi_rgb(address, row.invert, &[color])?;
+    Err("MSI-RGB Direct writes SuperIO index registers; this command does not enter SuperIO".into())
+}
+
+fn dispatch_msi_rgb_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-msi-rgb" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let [address, color] = rest else {
+        return Err("MSI-RGB Direct requires one SuperIO address and one color".into());
+    };
+    set_msi_rgb(address, parse_rgb(color)?)?;
+    Ok(true)
+}
+
+fn print_pny_gpu_usage() {
+    eprintln!(
+        "  openrustygb probe-pny-gpu\n  \
+         openrustygb set-pny-gpu --confirm-reversible-write <brightness> RRGGBB\n  \
+         openrustygb set-pny-gpu-off --confirm-reversible-write\n  \
+         openrustygb set-pny-gpu-cycle --confirm-reversible-write <speed>\n  \
+         openrustygb set-pny-gpu-strobe --confirm-reversible-write <speed> <brightness> RRGGBB"
+    );
+}
+
+fn enumerate_pny_gpu() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_pny_gpu(PnyGpuPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn probe_pny_gpu() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_pny_gpu()?;
+    if found.is_empty() {
+        println!("No PNY GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let name = match_pny_gpu(PnyGpuPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .map_or("PNY GPU", |detector| detector.name);
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {PNY_GPU_ADDRESS:02X}"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no SMBus port was opened and no register was written."
+    );
+    Ok(())
+}
+
+fn require_one_pny_gpu() -> Result<(), Box<dyn Error>> {
+    match enumerate_pny_gpu()?.len() {
+        0 => Err("PNY GPU PCI candidate not found".into()),
+        1 => Ok(()),
+        _ => Err("more than one PNY GPU found; refusing to choose".into()),
+    }
+}
+
+fn parse_pny_gpu_byte(text: &str, field: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| format!("PNY GPU {field} must be a number from 0 to 255"))?;
+    u8::try_from(value)
+        .map_err(|_| format!("PNY GPU {field} must be a number from 0 to 255").into())
+}
+
+fn refuse_pny_gpu() -> Result<(), Box<dyn Error>> {
+    Err("PNY GPU lighting is SMBus byte writes; this command does not open an SMBus port".into())
+}
+
+fn dispatch_pny_gpu_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, brightness, color]
+            if command == "set-pny-gpu" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_gpu()?;
+            let brightness = parse_pny_gpu_byte(brightness, "brightness")?;
+            let _writes = pny_gpu_direct(parse_rgb(color)?, brightness);
+            refuse_pny_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-pny-gpu-off" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_gpu()?;
+            let _writes = pny_gpu_off();
+            refuse_pny_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, speed]
+            if command == "set-pny-gpu-cycle" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_gpu()?;
+            let _writes = pny_gpu_cycle(parse_pny_gpu_byte(speed, "speed")?);
+            refuse_pny_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, speed, brightness, color]
+            if command == "set-pny-gpu-strobe" && confirmation == "--confirm-reversible-write" =>
+        {
+            require_one_pny_gpu()?;
+            let speed = parse_pny_gpu_byte(speed, "speed")?;
+            let brightness = parse_pny_gpu_byte(brightness, "brightness")?;
+            let _writes = pny_gpu_strobe(parse_rgb(color)?, speed, brightness);
+            refuse_pny_gpu()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_pny_epic_usage() {
+    eprintln!(
+        "  openrustygb probe-pny-argb-epic-x\n  \
+         openrustygb set-pny-argb-epic-x --confirm-reversible-write <41-or-44-RRGGBB>\n  \
+         openrustygb set-pny-argb-epic-x-off --confirm-reversible-write\n  \
+         openrustygb set-pny-argb-epic-x-<cycle|neon|infinity|streamer|wave> --confirm-reversible-write <speed> <brightness>"
+    );
+}
+
+fn enumerate_pny_epic() -> Result<Vec<PciSubsystemIds>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        if match_pny_epic(PnyEpicPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        })
+        .is_some()
+        {
+            found.push((vendor, device, subvendor, subdevice));
+        }
+    }
+    Ok(found)
+}
+
+fn one_pny_epic()
+-> Result<&'static openrustygb_driver_pny_argb_epic_x_gpu::Detector, Box<dyn Error>> {
+    let found = enumerate_pny_epic()?;
+    let [(vendor, device, subvendor, subdevice)] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "PNY ARGB Epic-X GPU PCI candidate not found".into(),
+            _ => "more than one PNY ARGB Epic-X GPU found; refusing to choose".into(),
+        });
+    };
+    match_pny_epic(PnyEpicPciIds {
+        vendor: *vendor,
+        device: *device,
+        subsystem_vendor: *subvendor,
+        subsystem_device: *subdevice,
+    })
+    .ok_or_else(|| "PNY ARGB Epic-X matcher missing after PCI match".into())
+}
+
+fn probe_pny_epic() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_pny_epic()?;
+    if found.is_empty() {
+        println!("No PNY ARGB Epic-X GPU PCI candidate found.");
+    }
+    for (vendor, device, subvendor, subdevice) in found {
+        let detector = match_pny_epic(PnyEpicPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        });
+        let name = detector.map_or("PNY ARGB Epic-X GPU", |row| row.name);
+        let variant = if detector.is_some_and(|row| row.large) {
+            "large"
+        } else {
+            "small"
+        };
+        let leds = detector.map_or(0, |row| pny_epic_led_count(row.large));
+        println!(
+            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {PNY_EPIC_ADDRESS:02X} {variant} variant {leds} LEDs"
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; no I2C port was opened and no register was written."
+    );
+    Ok(())
+}
+
+fn parse_pny_epic_byte(text: &str, field: &str) -> Result<u8, Box<dyn Error>> {
+    let value = text
+        .parse::<u16>()
+        .map_err(|_| format!("PNY ARGB Epic-X {field} must be a number from 0 to 255"))?;
+    u8::try_from(value)
+        .map_err(|_| format!("PNY ARGB Epic-X {field} must be a number from 0 to 255").into())
+}
+
+fn refuse_pny_epic() -> Result<(), Box<dyn Error>> {
+    Err(
+        "PNY ARGB Epic-X lighting is a 7-byte I2C block; this command does not open an I2C port"
+            .into(),
+    )
+}
+
+fn dispatch_pny_epic_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-pny-argb-epic-x" && confirmation == "--confirm-reversible-write" =>
+        {
+            let detector = one_pny_epic()?;
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            let _blocks = plan_pny_epic_direct(detector.large, &colors?)?;
+            refuse_pny_epic()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-pny-argb-epic-x-off"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let detector = one_pny_epic()?;
+            let _blocks = plan_pny_epic_effect(detector.large, 0, 0, 0)?;
+            refuse_pny_epic()?;
+            Ok(true)
+        }
+        [command, confirmation, speed, brightness]
+            if confirmation == "--confirm-reversible-write"
+                && command.starts_with("set-pny-argb-epic-x-") =>
+        {
+            let mode_name = command.trim_start_matches("set-pny-argb-epic-x-");
+            let Some(mode) = pny_epic_mode_name(mode_name) else {
+                return Ok(false);
+            };
+            if mode_name == "off" || mode_name == "direct" {
+                return Ok(false);
+            }
+            let detector = one_pny_epic()?;
+            let speed = parse_pny_epic_byte(speed, "speed")?;
+            let brightness = parse_pny_epic_byte(brightness, "brightness")?;
+            let _blocks = plan_pny_epic_effect(detector.large, mode, speed, brightness)?;
+            refuse_pny_epic()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_aura_core_usage() {
+    eprintln!(
+        "  openrustygb probe-asus-aura-core\n  \
+         openrustygb set-asus-aura-core --confirm-reversible-write <20-or-167-to-185-RRGGBB>"
+    );
+}
+
+fn probe_aura_core() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_aura_core(endpoint) {
+            count += 1;
+            println!(
+                "Found ASUS Aura Core {model:?} {:04X}:{:04X} interface {}",
+                endpoint.vendor_id, endpoint.product_id, endpoint.interface_number
+            );
+        }
+    }
+    if count == 0 {
+        println!("No ASUS Aura Core lighting endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn aura_core_matcher(endpoint: &HidEndpointInfo) -> Result<HidDeviceMatch, Box<dyn Error>> {
+    let table = match match_aura_core(endpoint) {
+        Some(AuraCoreModel::Laptop) => AURA_CORE_LAPTOP_MATCHES.as_slice(),
+        Some(AuraCoreModel::Core) => AURA_CORE_MATCHES.as_slice(),
+        None => return Err("ASUS Aura Core matcher missing after match".into()),
+    };
+    table
+        .iter()
+        .copied()
+        .find(|candidate| candidate.matches(endpoint))
+        .ok_or_else(|| "ASUS Aura Core matcher missing after match".into())
+}
+
+fn set_aura_core(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let endpoint = unique_hid_endpoint(
+        &endpoints,
+        matches_aura_core,
+        "ASUS Aura Core lighting endpoint not found",
+        "more than one ASUS Aura Core endpoint found; refusing to choose",
+    )?;
+    let device = match match_aura_core(endpoint) {
+        Some(AuraCoreModel::Laptop) => AuraCoreDirect::Laptop,
+        Some(AuraCoreModel::Core) => AuraCoreDirect::Ga15dh,
+        None => return Err("ASUS Aura Core model missing after match".into()),
+    };
+    let matcher = aura_core_matcher(endpoint)?;
+    let mut io = HidOutput::<AURA_CORE_REPORT_LEN>::open_matching(endpoint, matcher)?;
+    apply_aura_core_direct(&mut io, device, colors)?;
+    println!("Applied one explicitly confirmed reversible ASUS Aura Core Direct update.");
+    Ok(())
+}
+
+fn dispatch_aura_core_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-asus-aura-core" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_aura_core(&colors?)?;
+    Ok(true)
+}
+
+fn print_aura_gpu_usage() {
+    eprintln!(
+        "  openrustygb probe-asus-aura-gpu\n  \
+         openrustygb set-asus-aura-gpu --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-asus-aura-gpu-mode --confirm-reversible-write <off|direct|static|breathing|flashing|spectrum-cycle>\n  \
+         openrustygb save-asus-aura-gpu --confirm-persistent-write"
+    );
+}
+
+fn enumerate_aura_gpu() -> Result<Vec<&'static AsusAuraGpuDetector>, Box<dyn Error>> {
+    let root = Path::new("/sys/bus/pci/devices");
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(vendor) =
+            pci_hex(&std::fs::read_to_string(path.join("vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(device) =
+            pci_hex(&std::fs::read_to_string(path.join("device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subvendor) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_vendor")).unwrap_or_default())
+        else {
+            continue;
+        };
+        let Some(subdevice) =
+            pci_hex(&std::fs::read_to_string(path.join("subsystem_device")).unwrap_or_default())
+        else {
+            continue;
+        };
+        found.extend(match_asus_aura_gpu(AsusAuraGpuPciIds {
+            vendor,
+            device,
+            subsystem_vendor: subvendor,
+            subsystem_device: subdevice,
+        }));
+    }
+    Ok(found)
+}
+
+fn one_aura_gpu() -> Result<&'static AsusAuraGpuDetector, Box<dyn Error>> {
+    let found = enumerate_aura_gpu()?;
+    let [row] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "ASUS Aura GPU PCI candidate not found".into(),
+            _ => "more than one ASUS Aura GPU candidate found; refusing to choose".into(),
+        });
+    };
+    Ok(*row)
+}
+
+fn probe_aura_gpu() -> Result<(), Box<dyn Error>> {
+    let found = enumerate_aura_gpu()?;
+    if found.is_empty() {
+        println!("No ASUS Aura GPU PCI candidate found.");
+    }
+    for row in found {
+        println!(
+            "Found {} PCI {:04X}:{:04X} subsystem {:04X}:{:04X} I2C address {:02X}",
+            row.name,
+            row.vendor,
+            row.device,
+            row.subsystem_vendor,
+            row.subsystem_device,
+            row.address
+        );
+    }
+    println!(
+        "Probe completed by PCI enumeration only; registers 0x20 and 0x21 were not read and no SMBus port was opened."
+    );
+    Ok(())
+}
+
+fn refuse_aura_gpu() -> Result<(), Box<dyn Error>> {
+    Err(
+        "ASUS Aura GPU lighting uses SMBus byte-data registers; this command does not open an SMBus port"
+            .into(),
+    )
+}
+
+fn dispatch_aura_gpu_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, color]
+            if command == "set-asus-aura-gpu" && confirmation == "--confirm-reversible-write" =>
+        {
+            let row = one_aura_gpu()?;
+            let _planned = (row.address, asus_aura_gpu_colors(&[parse_rgb(color)?]));
+            refuse_aura_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-asus-aura-gpu-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let mode = AsusAuraGpuMode::from_name(mode)
+                .ok_or_else(|| format!("unknown ASUS Aura GPU mode {mode}"))?;
+            let row = one_aura_gpu()?;
+            let _planned = (row.address, mode.updates());
+            refuse_aura_gpu()?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "save-asus-aura-gpu" && confirmation == "--confirm-persistent-write" =>
+        {
+            let row = one_aura_gpu()?;
+            let _planned = (row.address, asus_aura_gpu_save());
+            refuse_aura_gpu()?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_xg6_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-creative-xg6" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let [brightness, color] = rest else {
+        return Err("SoundBlasterX G6 requires brightness and one color".into());
+    };
+    set_xg6(
+        parse_u8_decimal(brightness, "brightness")?,
+        parse_rgb(color)?,
+    )?;
+    Ok(true)
+}
+
+fn dispatch_ae5_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-creative-ae5" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_ae5(&colors?)?;
+    Ok(true)
+}
+
+fn dispatch_wooting_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-wooting" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_wooting(&colors?)?;
+    Ok(true)
+}
+
+fn print_holtek_usage() {
+    eprintln!(
+        "  openrustygb probe-holtek\n  \
+         openrustygb set-holtek-a070-color --confirm-reversible-write RRGGBB\n  \
+         openrustygb set-holtek-a070-mode --confirm-reversible-write <static|breathing-slow|breathing-medium|breathing-fast>\n  \
+         openrustygb set-holtek-a1fa --confirm-reversible-write <static|breathing|neon|rainbow> <speed-0-5> <selected|random> RRGGBB"
+    );
+}
+
+fn probe_holtek() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut count = 0_usize;
+    for endpoint in &endpoints {
+        if let Some(model) = match_holtek(endpoint) {
+            count += 1;
+            println!(
+                "Found Holtek {model:?} {:04X}:{:04X} interface {} usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    if count == 0 {
+        println!("No Holtek A070 or A1FA endpoint found.");
+    }
+    println!(
+        "Probe completed by HID enumeration only; no device was opened and no feature report was written."
+    );
+    Ok(())
+}
+
+fn set_holtek_a070_color(color: Rgb8) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| A070_MATCH.matches(endpoint));
+    let endpoint = exact.next().ok_or("Holtek A070 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Holtek A070 endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<A070_FEATURE_REPORT_LEN>::open_matching(&endpoint, A070_MATCH)?;
+    write_a070_color(&mut output, &[color])?;
+    println!("Applied one explicitly confirmed reversible Holtek A070 color update.");
+    Ok(())
+}
+
+fn set_holtek_a070_mode(mode: u8) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| A070_MATCH.matches(endpoint));
+    let endpoint = exact.next().ok_or("Holtek A070 endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Holtek A070 endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<A070_FEATURE_REPORT_LEN>::open_matching(&endpoint, A070_MATCH)?;
+    write_a070_mode(&mut output, mode)?;
+    println!("Applied one explicitly confirmed reversible Holtek A070 mode update.");
+    Ok(())
+}
+
+fn set_holtek_a1fa(
+    mode: u8,
+    speed: u8,
+    random_color: bool,
+    color: Rgb8,
+) -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| A1FA_MATCH.matches(endpoint));
+    let endpoint = exact.next().ok_or("Holtek A1FA endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Holtek A1FA endpoint found; refusing to choose".into());
+    }
+    let mut output = HidOutput::<A1FA_FEATURE_REPORT_LEN>::open_matching(&endpoint, A1FA_MATCH)?;
+    write_a1fa(&mut output, mode, speed, random_color, &[color])?;
+    println!("Applied one explicitly confirmed reversible Holtek A1FA update.");
+    Ok(())
+}
+
+fn parse_a070_mode(input: &str) -> Result<u8, Box<dyn Error>> {
+    Ok(match input {
+        "static" => A070_MODE_STATIC,
+        "breathing-slow" => A070_MODE_BREATHING_SLOW,
+        "breathing-medium" => A070_MODE_BREATHING_MEDIUM,
+        "breathing-fast" => A070_MODE_BREATHING_FAST,
+        _ => return Err(format!("unknown Holtek A070 mode {input}").into()),
+    })
+}
+
+fn parse_a1fa_mode(input: &str) -> Result<u8, Box<dyn Error>> {
+    Ok(match input {
+        "static" => A1FA_MODE_STATIC,
+        "breathing" => A1FA_MODE_BREATHING,
+        "neon" => A1FA_MODE_NEON,
+        "rainbow" => A1FA_MODE_RAINBOW,
+        _ => return Err(format!("unknown Holtek A1FA mode {input}").into()),
+    })
+}
+
+fn dispatch_holtek_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    match command.as_str() {
+        "set-holtek-a070-color" => {
+            let [color] = rest else {
+                return Err("Holtek A070 color requires one RRGGBB value".into());
+            };
+            set_holtek_a070_color(parse_rgb(color)?)?;
+            Ok(true)
+        }
+        "set-holtek-a070-mode" => {
+            let [mode] = rest else {
+                return Err("Holtek A070 mode requires one mode name".into());
+            };
+            set_holtek_a070_mode(parse_a070_mode(mode)?)?;
+            Ok(true)
+        }
+        "set-holtek-a1fa" => {
+            let [mode, speed, preset, color] = rest else {
+                return Err(
+                    "Holtek A1FA requires mode, speed, selected|random, and one color".into(),
+                );
+            };
+            let random = match preset.as_str() {
+                "selected" => false,
+                "random" => true,
+                _ => return Err("Holtek A1FA preset must be selected or random".into()),
+            };
+            set_holtek_a1fa(
+                parse_a1fa_mode(mode)?,
+                parse_u8_decimal(speed, "speed")?,
+                random,
+                parse_rgb(color)?,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch_hydro2_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-corsair-hydro2" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_hydro2(&colors?)?;
+    Ok(true)
+}
+
+fn dispatch_ambx_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, colors @ ..] = args else {
+        return Ok(false);
+    };
+    if command != "set-ambx" || confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+    set_ambx(&colors?)?;
+    Ok(true)
+}
+
+fn dispatch_aorus_laptop_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    let [command, confirmation, rest @ ..] = args else {
+        return Ok(false);
+    };
+    if confirmation != "--confirm-reversible-write" {
+        return Ok(false);
+    }
+    match command.as_str() {
+        "set-aorus-laptop-direct" => {
+            let [kind, brightness, color] = rest else {
+                return Err("Aorus laptop Direct requires zone, brightness, and one color".into());
+            };
+            let kind = parse_aorus_laptop_kind(kind)?;
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            set_aorus_laptop_direct(kind, brightness, parse_rgb(color)?)?;
+            Ok(true)
+        }
+        "set-aorus-laptop-mode" => {
+            let [kind, mode, speed, brightness, direction, color] = rest else {
+                return Err(
+                    "Aorus laptop mode requires zone, mode, speed, brightness, direction, and color"
+                        .into(),
+                );
+            };
+            let kind = parse_aorus_laptop_kind(kind)?;
+            set_aorus_laptop_mode(
+                kind,
+                AorusLaptopHardware {
+                    mode: parse_aorus_laptop_mode(mode)?,
+                    speed: parse_u8_decimal(speed, "speed")?,
+                    brightness: parse_u8_decimal(brightness, "brightness")?,
+                    direction: parse_aorus_laptop_direction(direction)?,
+                    color: parse_rgb(color)?,
+                },
+            )?;
+            Ok(true)
+        }
+        "set-aorus-laptop-custom" => {
+            let [brightness, colors @ ..] = rest else {
+                return Err("Aorus laptop Custom requires brightness and 101 colors".into());
+            };
+            let brightness = parse_u8_decimal(brightness, "brightness")?;
+            let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
+            set_aorus_laptop_custom(brightness, &colors?)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openrustygb_driver_alienware_monitor::InvalidColorCount as AlienwareMonitorColorCount;
+    #[test]
+    fn corsair_hydro_platinum_write_requires_guard() {
+        let wrong = ["set-corsair-hydro-platinum", "--confirm-persistent-write"].map(String::from);
+        assert!(!dispatch_corsair_hydro_platinum_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn realtek_bridge_and_aorus_laptop_writes_require_reversible_guard() {
+        let bridge = [
+            "set-realtek-bridge-direct",
+            "--confirm-persistent-write",
+            "50",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_realtek_bridge_write(&bridge).unwrap());
+        let direct = [
+            "set-aorus-laptop-direct",
+            "--confirm-persistent-write",
+            "keyboard",
+            "20",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_aorus_laptop_write(&direct).unwrap());
+        let invalid = [
+            "set-aorus-laptop-mode",
+            "--confirm-reversible-write",
+            "keyboard",
+            "not-a-mode",
+            "5",
+            "20",
+            "left",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(dispatch_aorus_laptop_write(&invalid).is_err());
+    }
+
+    #[test]
+    fn ambx_write_requires_reversible_guard_and_five_colors() {
+        let wrong = ["set-ambx", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_ambx_write(&wrong).unwrap());
+        let short = ["set-ambx", "--confirm-reversible-write", "112233"].map(String::from);
+        assert!(dispatch_ambx_write(&short).is_err());
+    }
+
+    #[test]
+    fn hydro2_write_requires_reversible_guard() {
+        let wrong =
+            ["set-corsair-hydro2", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_hydro2_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn hydro_write_requires_reversible_guard() {
+        let wrong = ["set-corsair-hydro", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_hydro_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn holtek_writes_require_reversible_guard() {
+        let color = [
+            "set-holtek-a070-color",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_holtek_write(&color).unwrap());
+        let mode = ["set-holtek-a070-mode", "--confirm-reversible-write", "nope"].map(String::from);
+        assert!(dispatch_holtek_write(&mode).is_err());
+    }
+
+    #[test]
+    fn multi_step_writes_reject_bad_settings_before_opening() {
+        let reject = |args: &[&str]| {
+            let args: Vec<_> = args.iter().copied().map(String::from).collect();
+            dispatch_write(&args).unwrap_err()
+        };
+        let confirm = "--confirm-reversible-write";
+
+        for args in [
+            &[
+                "set-realtek-argb",
+                confirm,
+                "0",
+                "direct",
+                "0",
+                "100",
+                "left",
+                "fixed",
+            ][..],
+            &[
+                "set-realtek-argb",
+                confirm,
+                "0",
+                "static",
+                "50",
+                "100",
+                "left",
+                "fixed",
+            ],
+            &[
+                "set-realtek-argb",
+                confirm,
+                "0",
+                "breathing",
+                "0",
+                "100",
+                "left",
+                "fixed",
+                "112233",
+            ],
+        ] {
+            let error = reject(args);
+            assert!(
+                error.is::<openrustygb_driver_realtek_argb::InvalidSettings>(),
+                "{error}"
+            );
+        }
+        for args in [
+            &["set-realtek-bridge-direct", confirm, "100"][..],
+            &["set-realtek-bridge-mode", confirm, "static", "50", "100"],
+            &[
+                "set-realtek-bridge-mode",
+                confirm,
+                "breathing",
+                "0",
+                "100",
+                "112233",
+            ],
+        ] {
+            let error = reject(args);
+            assert!(
+                error.is::<openrustygb_driver_realtek_bridge::InvalidSettings>(),
+                "{error}"
+            );
+        }
+        for args in [
+            &["set-thermaltake-riing", confirm, "trio", "1"][..],
+            &[
+                "set-thermaltake-riing",
+                confirm,
+                "legacy",
+                "1",
+                "direct",
+                "4",
+                "112233",
+            ],
+        ] {
+            let error = reject(args);
+            assert!(
+                error.is::<openrustygb_driver_thermaltake_riing::InvalidSettings>(),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn haste2_preview_stops_at_the_first_error_and_once_never_repeats() {
+        let mut frames = 0;
+        let mut send = || -> Result<(), Box<dyn Error>> {
+            frames += 1;
+            if frames > 1 {
+                return Err("disconnected".into());
+            }
+            Ok(())
+        };
+        assert_eq!(send_haste2_frames(Haste2Mode::Once, &mut send).unwrap(), 1);
+        assert_eq!(
+            send_haste2_frames(Haste2Mode::Preview, send)
+                .unwrap_err()
+                .to_string(),
+            "disconnected"
+        );
+        assert_eq!(frames, 2);
+    }
+
+    #[test]
+    fn unrecognized_input_fails_without_repeating_arguments() {
+        for args in [
+            &["set-haste2-color", "123456"][..],
+            &["set-haste2-color", "--confirm-persistent-write", "123456"],
+            &["set-haste2-color", "--confirm-reversible-write"],
+            &["preview-haste2-color", "123456"],
+            &[
+                "preview-haste2-color",
+                "--confirm-persistent-write",
+                "123456",
+            ],
+            &["preview-haste2-color", "--confirm-reversible-write"],
+            &[
+                "set-nanoleaf-direct",
+                "192.0.2.1",
+                "16021",
+                "private-token",
+                "123456",
+            ],
+            &["no-such-command"],
+            &["--help", "extra"],
+        ] {
+            let args: Vec<_> = args.iter().copied().map(String::from).collect();
+            assert_eq!(run(&args).unwrap_err().to_string(), UNRECOGNIZED_COMMAND);
+        }
+        for flag in ["--help", "-h"] {
+            run(&[flag.to_owned()]).unwrap();
+        }
+    }
+
+    #[test]
+    fn network_waits_are_bounded() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let unrelated = connect_tcp(addr).unwrap();
+        let error = accept_within(
+            &listener,
+            IpAddr::from([192, 0, 2, 1]),
+            Duration::from_millis(30),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(unrelated);
+
+        let client = connect_tcp(listener.local_addr().unwrap()).unwrap();
+        let server = accept_within(&listener, addr.ip(), NETWORK_TIMEOUT).unwrap();
+        assert_eq!(server.peer_addr().unwrap(), client.local_addr().unwrap());
+        for stream in [&client, &server] {
+            assert_eq!(stream.read_timeout().unwrap(), Some(NETWORK_TIMEOUT));
+            assert_eq!(stream.write_timeout().unwrap(), Some(NETWORK_TIMEOUT));
+        }
+    }
+
+    #[test]
+    fn dispatchers_match_the_command_before_parsing_values() {
+        let wrong_mode = [
+            "set-robobloq-dynamic",
+            "--confirm-persistent-write",
+            "nope",
+            "50",
+            "50",
+        ]
+        .map(String::from);
+        assert_eq!(
+            dispatch_write(&wrong_mode).unwrap_err().to_string(),
+            "unknown Robobloq dynamic mode nope"
+        );
+
+        for guard in ["--confirm-reversible-write", "--confirm-persistent-write"] {
+            for values in 0..16 {
+                let mut args = vec!["no-such-command".to_owned(), guard.to_owned()];
+                args.resize(values + 2, "not-a-value".to_owned());
+                assert!(!dispatch_write(&args).unwrap(), "{args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cougar_keyboard_modes_accept_the_documented_random_color() {
+        let build = |color, save| {
+            cougar_keyboard_mode_command(["wave", "3", "80", "left", color], save).unwrap()
+        };
+        assert!(matches!(
+            build("random", false),
+            CougarKeyboardCommand::Mode {
+                random: true,
+                save: false,
+                color: Rgb8::BLACK,
+                ..
+            }
+        ));
+        assert!(matches!(
+            build("random", true),
+            CougarKeyboardCommand::Mode {
+                random: true,
+                save: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            build("112233", false),
+            CougarKeyboardCommand::Mode {
+                random: false,
+                save: false,
+                color: Rgb8 {
+                    r: 0x11,
+                    g: 0x22,
+                    b: 0x33
+                },
+                ..
+            }
+        ));
+        assert!(cougar_keyboard_mode_command(["wave", "3", "80", "left", "red"], false).is_err());
+    }
+
+    #[test]
+    fn alienware_monitor_write_requires_reversible_guard() {
+        let wrong = [
+            "set-alienware-aw3225qf",
+            "--confirm-persistent-write",
+            "112233",
+            "445566",
+            "778899",
+        ]
+        .map(String::from);
+        assert!(!dispatch_alienware_monitor_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn alienware_aw3225qf_rejects_a_bad_color_count_before_opening() {
+        let short = [
+            "set-alienware-aw3225qf",
+            "--confirm-reversible-write",
+            "112233",
+            "445566",
+        ]
+        .map(String::from);
+        let error = dispatch_alienware_monitor_write(&short).unwrap_err();
+        assert!(error.is::<AlienwareMonitorColorCount>(), "{error}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn alienware_aw3423dwf_is_refused_before_io_on_windows() {
+        let valid = [
+            "set-alienware-aw3423dwf",
+            "--confirm-reversible-write",
+            "112233",
+            "445566",
+            "778899",
+        ]
+        .map(String::from);
+        let error = dispatch_write(&valid).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<HidTransportError>(),
+                Some(HidTransportError::InputReportUnsupported)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn gaizonggai_and_wooting_writes_require_reversible_guard() {
+        let gai = ["set-gaizonggai", "--confirm-persistent-write", "68"].map(String::from);
+        assert!(!dispatch_gaizonggai_write(&gai).unwrap());
+        let wooting = ["set-wooting", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_wooting_write(&wooting).unwrap());
+        let bad_model = ["set-gaizonggai", "--confirm-reversible-write", "nope"].map(String::from);
+        assert!(dispatch_gaizonggai_write(&bad_model).is_err());
+    }
+
+    #[test]
+    fn xg6_write_requires_reversible_guard() {
+        let wrong = [
+            "set-creative-xg6",
+            "--confirm-persistent-write",
+            "255",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_xg6_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn ae5_write_requires_reversible_guard() {
+        let wrong = ["set-creative-ae5", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_ae5_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn icue_link_and_lighting_node_writes_require_reversible_guard() {
+        let link = [
+            "set-corsair-icue-link",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_icue_link_write(&link).unwrap());
+        let node = [
+            "set-corsair-lighting-node",
+            "--confirm-persistent-write",
+            "0",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_lighting_node_write(&node).unwrap());
+    }
+
+    #[test]
+    fn lamp_array_write_requires_reversible_guard() {
+        let wrong =
+            ["set-hid-lamp-array", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_lamp_array_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn hyte_mousemat_write_requires_reversible_guard() {
+        let wrong = ["set-hyte-mousemat", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_hyte_mousemat_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn thrustmaster_sol_write_guards() {
+        let wrong_direct = [
+            "set-thrustmaster-sol",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_thrustmaster_sol_write(&wrong_direct).unwrap());
+        let wrong_save = [
+            "set-thrustmaster-sol-save",
+            "--confirm-reversible-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_thrustmaster_sol_write(&wrong_save).unwrap());
+    }
+
+    #[test]
+    fn valve_steam_write_requires_reversible_guard() {
+        let wrong = [
+            "set-valve-steam-machine",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_valve_steam_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn commander_core_write_requires_reversible_guard() {
+        let wrong = [
+            "set-corsair-commander-core",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_commander_core_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn hue2_write_requires_reversible_guard() {
+        let wrong =
+            ["set-nzxt-hue2", "--confirm-persistent-write", "0", "112233"].map(String::from);
+        assert!(!dispatch_hue2_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn light_salt_write_guards() {
+        let wrong_direct = [
+            "set-light-salt",
+            "--confirm-persistent-write",
+            "keyboard",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_light_salt_write(&wrong_direct).unwrap());
+        let wrong_save = [
+            "set-light-salt-save",
+            "--confirm-reversible-write",
+            "keyboard",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_light_salt_write(&wrong_save).unwrap());
+    }
+
+    #[test]
+    fn alienware_g_series_write_requires_reversible_guard() {
+        let wrong = ["set-alienware", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_alienware_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn clevo_keyboard_write_requires_reversible_guard() {
+        let wrong = [
+            "set-clevo-keyboard",
+            "--confirm-persistent-write",
+            "ite8291",
+            "50",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_clevo_keyboard_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn msi_monitor_write_requires_reversible_guard() {
+        let wrong = [
+            "set-msi-monitor",
+            "--confirm-persistent-write",
+            "100",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_msi_monitor_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn mountain_keyboard_write_requires_matching_guard() {
+        let wrong_direct = [
+            "set-mountain-keyboard",
+            "--confirm-persistent-write",
+            "255",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_mountain_keyboard_write(&wrong_direct).unwrap());
+        let wrong_save = [
+            "set-mountain-keyboard-save",
+            "--confirm-reversible-write",
+            "1",
+        ]
+        .map(String::from);
+        assert!(!dispatch_mountain_keyboard_write(&wrong_save).unwrap());
+    }
+
+    #[test]
+    fn royuan_keyboard_write_requires_reversible_guard() {
+        let wrong = [
+            "set-royuan-keyboard",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_royuan_keyboard_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn alienware_keyboard_write_requires_reversible_guard() {
+        let wrong = [
+            "set-alienware-keyboard",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_alienware_keyboard_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn evision_keyboard_write_requires_reversible_guard() {
+        let wrong = [
+            "set-evision-keyboard",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_evision_keyboard_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn evga_usb_write_requires_reversible_guard() {
+        let keyboard =
+            ["set-evga-keyboard", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_evga_usb_write(&keyboard).unwrap());
+        let mouse = [
+            "set-evga-mouse",
+            "--confirm-persistent-write",
+            "50",
+            "0",
+            "112233",
+            "112233",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_evga_usb_write(&mouse).unwrap());
+        let x12 = [
+            "set-evga-x12",
+            "--confirm-persistent-write",
+            "50",
+            "112233",
+            "112233",
+            "112233",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_evga_usb_write(&x12).unwrap());
+    }
+
+    #[test]
+    fn corsair_peripheral_v2_write_requires_reversible_guard() {
+        let wrong = [
+            "set-corsair-peripheral-v2",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_corsair_v2_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn corsair_peripheral_write_requires_reversible_guard() {
+        let wrong = [
+            "set-corsair-peripheral",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_corsair_v1_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn hyperx_keyboard_write_requires_reversible_guard() {
+        let wrong = [
+            "set-hyperx-keyboard",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_hyperx_keyboard_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn sinowealth_write_requires_reversible_guard() {
+        let wrong = ["set-sinowealth", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_sinowealth_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn gigabyte_fusion2_usb_write_requires_reversible_guard() {
+        let wrong = [
+            "set-gigabyte-fusion2-usb",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_fusion2_usb_write(&wrong).unwrap());
+    }
+
+    #[test]
+    fn debug_write_requires_reversible_guard() {
+        let wrong = [
+            "set-debug",
+            "--confirm-persistent-write",
+            "settings.json",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_debug_write(&wrong).unwrap());
+    }
+
+    fn assert_guard_refused(dispatch: WriteDispatcher, args: &[&str]) {
+        let args: Vec<_> = args.iter().copied().map(String::from).collect();
+        assert!(!dispatch(&args).unwrap(), "{args:?}");
+    }
+
+    #[test]
+    fn lenovo_cooler_master_qmk_and_colorful_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_lenovo_usb_write,
+            &["set-lenovo-usb", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_cooler_master_write,
+            &["set-cooler-master", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_qmk_write,
+            &["set-qmk", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_palit_write,
+            &["set-palit-gpu", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_colorful_write,
+            &["set-colorful-gpu", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_colorful_turing_write,
+            &[
+                "set-colorful-turing",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_colorful_turing_write,
+            &["set-colorful-turing-off", "--confirm-persistent-write"],
+        );
+        assert_guard_refused(
+            dispatch_colorful_turing_write,
+            &[
+                "save-colorful-turing",
+                "--confirm-reversible-write",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn manli_vengeance_and_evga_smbus_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_manli_write,
+            &[
+                "set-manli-gpu",
+                "--confirm-reversible-write",
+                "static",
+                "0",
+                "100",
+                "0000FF",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_manli_write,
+            &["set-manli-gpu-off", "--confirm-reversible-write"],
+        );
+        assert_guard_refused(
+            dispatch_vengeance_write,
+            &[
+                "set-corsair-vengeance",
+                "--confirm-persistent-write",
+                "58",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_pascal_write,
+            &["set-evga-pascal", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_evga_pascal_write,
+            &["save-evga-pascal", "--confirm-reversible-write"],
+        );
+        assert_guard_refused(
+            dispatch_evga_acx30_write,
+            &[
+                "set-evga-acx30-color",
+                "--confirm-reversible-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_acx30_write,
+            &[
+                "set-evga-acx30",
+                "--confirm-reversible-write",
+                "static",
+                "4",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_gp102_write,
+            &[
+                "set-evga-gp102",
+                "--confirm-persistent-write",
+                "nameplate",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_gp102_write,
+            &[
+                "set-evga-gp102-mode",
+                "--confirm-persistent-write",
+                "nameplate",
+                "direct",
+            ],
+        );
+    }
+
+    #[test]
+    fn gigabyte_fusion_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_fusion2_dram_write,
+            &[
+                "set-gigabyte-fusion2-dram",
+                "--confirm-persistent-write",
+                "100",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_dram_write,
+            &[
+                "set-gigabyte-fusion2-dram-off",
+                "--confirm-persistent-write",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion_gpu_write,
+            &[
+                "set-gigabyte-fusion-gpu",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion_gpu_write,
+            &[
+                "set-gigabyte-fusion-gpu-mode",
+                "--confirm-persistent-write",
+                "direct",
+                "0",
+                "99",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion_gpu_write,
+            &[
+                "save-gigabyte-fusion-gpu",
+                "--confirm-reversible-write",
+                "direct",
+                "0",
+                "99",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion_smbus_write,
+            &[
+                "set-gigabyte-fusion",
+                "--confirm-persistent-write",
+                "motherboard",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion_smbus_write,
+            &[
+                "set-gigabyte-fusion-mode",
+                "--confirm-persistent-write",
+                "direct",
+                "0",
+            ],
+        );
+    }
+
+    #[test]
+    fn omen_nvidia_crucial_and_evga_turing_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_omen_laptop_write,
+            &[
+                "set-hp-omen-laptop",
+                "--confirm-persistent-write",
+                "112233",
+                "112233",
+                "112233",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_omen_laptop_write,
+            &[
+                "set-hp-omen-laptop-mode",
+                "--confirm-persistent-write",
+                "direct",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_nvidia_illumination_write,
+            &[
+                "set-nvidia-illumination",
+                "--confirm-persistent-write",
+                "0",
+                "rgb",
+                "direct",
+                "100",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_crucial_write,
+            &[
+                "set-crucial",
+                "--confirm-persistent-write",
+                "39",
+                "direct",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_crucial_write,
+            &[
+                "set-crucial-mode",
+                "--confirm-persistent-write",
+                "39",
+                "static",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_turing_write,
+            &[
+                "set-evga-turing",
+                "--confirm-persistent-write",
+                "100",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_turing_write,
+            &[
+                "set-evga-turing-mode",
+                "--confirm-persistent-write",
+                "breathing",
+                "100",
+                "75",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_turing_write,
+            &["save-evga-turing", "--confirm-reversible-write"],
+        );
+    }
+
+    #[test]
+    fn zotac_gainward_and_fusion2_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_zotac_blackwell_write,
+            &[
+                "set-zotac-blackwell",
+                "--confirm-reversible-write",
+                "0",
+                "static",
+                "100",
+                "0",
+                "left",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_zotac_blackwell_write,
+            &[
+                "set-zotac-blackwell-all",
+                "--confirm-reversible-write",
+                "fade",
+                "0",
+                "20",
+                "left",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_gpu_write,
+            &[
+                "set-gigabyte-fusion2-gpu",
+                "--confirm-persistent-write",
+                "0x50",
+                "direct",
+                "100",
+                "0",
+                "112233",
+                "112233",
+                "112233",
+                "112233",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_gpu_write,
+            &[
+                "save-gigabyte-fusion2-gpu",
+                "--confirm-reversible-write",
+                "0x50",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_gainward_write,
+            &["set-gainward-v1", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_gainward_write,
+            &["set-gainward-v2", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_gainward_write,
+            &[
+                "set-gainward-v2-mode",
+                "--confirm-persistent-write",
+                "breathing",
+                "4900",
+                "left",
+                "112233",
+                "445566",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_smbus_write,
+            &[
+                "set-gigabyte-fusion2-smbus",
+                "--confirm-persistent-write",
+                "0",
+                "direct",
+                "100",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_smbus_write,
+            &[
+                "set-gigabyte-fusion2-smbus-all",
+                "--confirm-persistent-write",
+                "pulse",
+                "100",
+                "2",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn patriot_hyperx_zotac_v2_and_galax_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_patriot_viper_write,
+            &[
+                "set-patriot-viper-direct",
+                "--confirm-persistent-write",
+                "112233",
+                "112233",
+                "112233",
+                "112233",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_patriot_viper_write,
+            &[
+                "set-patriot-viper-effect",
+                "--confirm-persistent-write",
+                "breathing",
+                "6",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_patriot_viper_write,
+            &[
+                "set-patriot-viper-mode",
+                "--confirm-persistent-write",
+                "dark",
+                "100",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_hyperx_dram_write,
+            &[
+                "set-hyperx-dram",
+                "--confirm-persistent-write",
+                "1",
+                "direct",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_hyperx_dram_write,
+            &[
+                "set-hyperx-dram-mode",
+                "--confirm-persistent-write",
+                "1",
+                "static",
+                "2000",
+                "specific",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_zotac_v2_write,
+            &[
+                "set-zotac-v2",
+                "--confirm-reversible-write",
+                "N612E-1011",
+                "static",
+                "100",
+                "0",
+                "left",
+                "0000FF",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_galax_write,
+            &[
+                "set-galax-v1",
+                "--confirm-persistent-write",
+                "direct",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_galax_write,
+            &[
+                "set-galax-v2-mode",
+                "--confirm-persistent-write",
+                "breathing",
+                "2",
+                "4",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_galax_write,
+            &["set-galax-v2-color", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_galax_write,
+            &[
+                "save-galax-v2",
+                "--confirm-reversible-write",
+                "off",
+                "1",
+                "0",
+            ],
+        );
+    }
+
+    #[test]
+    fn blackwell_xtreem_and_sapphire_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_fusion2_blackwell_write,
+            &[
+                "set-gigabyte-fusion2-blackwell",
+                "--confirm-persistent-write",
+                "0",
+                "static",
+                "10",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_blackwell_write,
+            &[
+                "set-gigabyte-fusion2-blackwell-all",
+                "--confirm-persistent-write",
+                "static",
+                "10",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_fusion2_blackwell_write,
+            &[
+                "save-gigabyte-fusion2-blackwell",
+                "--confirm-reversible-write",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_tforce_xtreem_write,
+            &[
+                "set-tforce-xtreem-direct",
+                "--confirm-persistent-write",
+                "0x70",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_tforce_xtreem_write,
+            &[
+                "set-tforce-xtreem-effect",
+                "--confirm-persistent-write",
+                "0x70",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_tforce_xtreem_write,
+            &[
+                "set-tforce-xtreem-mode",
+                "--confirm-persistent-write",
+                "0x70",
+                "static",
+                "2",
+                "left",
+                "per-led",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_sapphire_write,
+            &[
+                "set-sapphire-v1-mode",
+                "--confirm-persistent-write",
+                "static",
+                "0",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_sapphire_write,
+            &[
+                "set-sapphire-v1-color",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_sapphire_write,
+            &[
+                "set-sapphire-v3-mode",
+                "--confirm-persistent-write",
+                "rainbow-wave",
+                "10",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_sapphire_write,
+            &[
+                "set-sapphire-v3-color",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn asus_tuf_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "set-asus-tuf-linux-direct",
+                "--confirm-persistent-write",
+                "3",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "set-asus-tuf-linux-mode",
+                "--confirm-reversible-write",
+                "static",
+                "3",
+                "1",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "set-asus-tuf-wmi",
+                "--confirm-persistent-write",
+                "static",
+                "2",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "set-asus-tuf-wmi-mode",
+                "--confirm-reversible-write",
+                "static",
+                "3",
+                "2",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "save-asus-tuf-wmi",
+                "--confirm-reversible-write",
+                "static",
+                "2",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "set-asus-tuf-wmi-power",
+                "--confirm-persistent-write",
+                "1",
+                "0",
+                "0",
+                "0",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "save-asus-tuf-wmi-power",
+                "--confirm-reversible-write",
+                "1",
+                "1",
+                "1",
+                "1",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asus_tuf_write,
+            &[
+                "set-asus-tuf-wmi-fan",
+                "--confirm-persistent-write",
+                "turbo",
+            ],
+        );
+    }
+
+    #[test]
+    fn philips_hue_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_philips_hue_write,
+            &[
+                "set-philips-hue",
+                "--confirm-persistent-write",
+                "user",
+                "3",
+                "gamut-c",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_philips_hue_write,
+            &[
+                "set-philips-hue-entertainment",
+                "--confirm-persistent-write",
+                "1,2",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn evga_ampere_powercolor_and_corsair_dram_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_evga_ampere_write,
+            &[
+                "set-evga-ampere",
+                "--confirm-persistent-write",
+                "0",
+                "direct",
+                "255",
+                "5000",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_evga_ampere_write,
+            &["set-evga-ampere-size", "--confirm-persistent-write", "12"],
+        );
+        assert_guard_refused(
+            dispatch_evga_ampere_write,
+            &["save-evga-ampere", "--confirm-reversible-write"],
+        );
+        assert_guard_refused(
+            dispatch_powercolor_write,
+            &[
+                "set-powercolor-v1-mode",
+                "--confirm-reversible-write",
+                "static",
+                "255",
+                "50",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_powercolor_write,
+            &[
+                "set-powercolor-v1-color",
+                "--confirm-reversible-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_powercolor_write,
+            &[
+                "set-powercolor-v2-mode",
+                "--confirm-reversible-write",
+                "custom",
+                "255",
+                "50",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_powercolor_write,
+            &[
+                "set-powercolor-v2-colors",
+                "--confirm-reversible-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_corsair_dram_write,
+            &[
+                "set-corsair-dram-direct",
+                "--confirm-persistent-write",
+                "256",
+                "4",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_corsair_dram_write,
+            &[
+                "set-corsair-dram-colors",
+                "--confirm-reversible-write",
+                "256",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_corsair_dram_write,
+            &[
+                "set-corsair-dram-effect",
+                "--confirm-reversible-write",
+                "custom",
+                "0",
+                "down",
+                "custom",
+                "255",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn kingston_and_msi_gpu_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_kingston_fury_write,
+            &[
+                "set-kingston-fury",
+                "--confirm-persistent-write",
+                "ddr4",
+                "0",
+                "static",
+                "80",
+                "0",
+                "up",
+                "specific",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_msi_gpu_write,
+            &[
+                "set-msi-gpu",
+                "--confirm-persistent-write",
+                "rainbow",
+                "5",
+                "1",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_msi_gpu_write,
+            &[
+                "set-msi-gpu-colors",
+                "--confirm-persistent-write",
+                "direct",
+                "34",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_msi_gpu_write,
+            &["save-msi-gpu", "--confirm-reversible-write"],
+        );
+        assert_guard_refused(
+            dispatch_msi_gpu_write,
+            &[
+                "set-msi-gpu-v2",
+                "--confirm-persistent-write",
+                "direct",
+                "5",
+                "0",
+                "left",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_msi_gpu_write,
+            &["save-msi-gpu-v2", "--confirm-reversible-write"],
+        );
+    }
+
+    #[test]
+    fn asrock_smbus_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_asrock_smbus_write,
+            &[
+                "set-asrock-asr",
+                "--confirm-reversible-write",
+                "static",
+                "3",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asrock_smbus_write,
+            &[
+                "set-asrock-v1",
+                "--confirm-reversible-write",
+                "0",
+                "static",
+                "2",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asrock_smbus_write,
+            &[
+                "set-asrock-v1-argb",
+                "--confirm-reversible-write",
+                "1",
+                "32",
+                "1",
+                "0",
+                "0",
+                "0",
+                "0",
+                "0",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asrock_smbus_write,
+            &[
+                "set-asrock-v2",
+                "--confirm-reversible-write",
+                "static",
+                "0",
+                "25",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_asrock_smbus_write,
+            &[
+                "set-asrock-gpu",
+                "--confirm-persistent-write",
+                "7",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn ene_and_msi_motherboard_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_ene_smbus_write,
+            &[
+                "set-ene-direct",
+                "--confirm-persistent-write",
+                "dram",
+                "LED-0116",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_ene_smbus_write,
+            &[
+                "set-ene-mode",
+                "--confirm-persistent-write",
+                "gpu",
+                "rainbow",
+                "2",
+                "left",
+                "none",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_ene_smbus_write,
+            &[
+                "save-ene",
+                "--confirm-reversible-write",
+                "motherboard",
+                "static",
+                "0",
+                "left",
+                "per-led",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_ene_smbus_write,
+            &[
+                "set-ene-arion-direct",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_ene_smbus_write,
+            &[
+                "set-ene-spectrix-effect",
+                "--confirm-persistent-write",
+                "LED-0116",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_msi_motherboard_write,
+            &[
+                "set-msi-motherboard-112",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_msi_motherboard_write,
+            &[
+                "set-msi-motherboard-761",
+                "--confirm-persistent-write",
+                "1",
+                "0",
+                "0",
+                "0",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn roccat_steelseries_and_lianli_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_roccat_write,
+            &["set-roccat-horde", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_roccat_write,
+            &[
+                "set-roccat-vulcan",
+                "--confirm-persistent-write",
+                "307A",
+                "1",
+                "16",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_steelseries_write,
+            &[
+                "set-steelseries-aerox5",
+                "--confirm-persistent-write",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_steelseries_write,
+            &[
+                "set-steelseries-rival5",
+                "--confirm-reversible-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_steelseries_write,
+            &["save-steelseries", "--confirm-reversible-write", "aerox3"],
+        );
+        assert_guard_refused(
+            dispatch_lianli_write,
+            &[
+                "set-lianli-gaii",
+                "--confirm-persistent-write",
+                "112233",
+                "445566",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_lianli_write,
+            &[
+                "set-lianli-unihub",
+                "--confirm-persistent-write",
+                "0",
+                "112233",
+            ],
+        );
+    }
+
+    #[test]
+    fn logitech_razer_and_aura_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_logitech_write,
+            &[
+                "set-logitech-g213",
+                "--confirm-persistent-write",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_logitech_write,
+            &["save-logitech-x56", "--confirm-reversible-write"],
+        );
+        assert_guard_refused(
+            dispatch_logitech_write,
+            &[
+                "save-logitech-hidpp",
+                "--confirm-reversible-write",
+                "4",
+                "0",
+                "1",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_razer_write,
+            &[
+                "set-razer-direct",
+                "--confirm-persistent-write",
+                "023F",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_razer_write,
+            &[
+                "set-razer-kraken",
+                "--confirm-persistent-write",
+                "0504",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_razer_write,
+            &[
+                "set-razer-hanbo",
+                "--confirm-persistent-write",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_aura_usb_write,
+            &[
+                "set-aura-direct",
+                "--confirm-persistent-write",
+                "1",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_aura_usb_write,
+            &["save-aura-mouse", "--confirm-reversible-write"],
+        );
+        assert_guard_refused(
+            dispatch_aura_gpu_write,
+            &["set-asus-aura-gpu", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_aura_gpu_write,
+            &[
+                "set-asus-aura-gpu-mode",
+                "--confirm-persistent-write",
+                "direct",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_aura_gpu_write,
+            &["save-asus-aura-gpu", "--confirm-reversible-write"],
+        );
+    }
+
+    #[test]
+    fn superio_seagate_and_final_gpu_writes_need_the_exact_guard() {
+        assert_guard_refused(
+            dispatch_gigabyte_superio_write,
+            &[
+                "set-gigabyte-superio",
+                "--confirm-persistent-write",
+                "2e",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_gigabyte_superio_write,
+            &[
+                "set-gigabyte-superio-mode",
+                "--confirm-persistent-write",
+                "4e",
+                "static",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_seagate_write,
+            &[
+                "set-seagate",
+                "--confirm-persistent-write",
+                "direct",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_seagate_write,
+            &[
+                "save-seagate",
+                "--confirm-reversible-write",
+                "direct",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_zotac_turing_write,
+            &[
+                "set-zotac-turing",
+                "--confirm-persistent-write",
+                "direct",
+                "0",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_viper_steel_write,
+            &[
+                "set-patriot-viper-steel",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_pny_lovelace_write,
+            &["set-pny-lovelace", "--confirm-persistent-write", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_pny_lovelace_write,
+            &["set-pny-lovelace-off", "--confirm-persistent-write"],
+        );
+        assert_guard_refused(
+            dispatch_msi_rgb_write,
+            &["set-msi-rgb", "--confirm-persistent-write", "2e", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_pny_gpu_write,
+            &["set-pny-gpu", "--confirm-persistent-write", "255", "112233"],
+        );
+        assert_guard_refused(
+            dispatch_pny_gpu_write,
+            &["set-pny-gpu-off", "--confirm-persistent-write"],
+        );
+        assert_guard_refused(
+            dispatch_pny_epic_write,
+            &[
+                "set-pny-argb-epic-x",
+                "--confirm-persistent-write",
+                "112233",
+            ],
+        );
+        assert_guard_refused(
+            dispatch_pny_epic_write,
+            &["set-pny-argb-epic-x-off", "--confirm-persistent-write"],
+        );
+    }
+
+    #[test]
+    fn aura_core_write_requires_reversible_guard() {
+        let wrong =
+            ["set-asus-aura-core", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_aura_core_write(&wrong).unwrap());
+    }
+    #[test]
+    fn fnatic_write_guards() {
+        let wrong_direct = [
+            "set-fnatic-direct",
+            "--confirm-persistent-write",
+            "streak",
+            "100",
+        ]
+        .map(String::from);
+        assert!(!dispatch_fnatic_write(&wrong_direct).unwrap());
+        let wrong_effect = [
+            "set-fnatic-effect",
+            "--confirm-reversible-write",
+            "streak",
+            "wave",
+            "1",
+            "100",
+            "50",
+            "right",
+            "rainbow",
+        ]
+        .map(String::from);
+        assert!(!dispatch_fnatic_write(&wrong_effect).unwrap());
+        let invalid_but_guarded = [
+            "set-fnatic-effect",
+            "--confirm-persistent-write",
+            "streak",
+            "wave",
+            "9",
+            "100",
+            "50",
+            "right",
+            "rainbow",
+        ]
+        .map(String::from);
+        assert!(dispatch_fnatic_write(&invalid_but_guarded).is_err());
+    }
+
+    #[test]
+    fn msi_keyboard_writes_require_persistent_guard() {
+        let mystic = [
+            "set-msi-keyboard-64",
+            "--confirm-reversible-write",
+            "static",
+            "0",
+            "10",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_msi_keyboard_write(&mystic).unwrap());
+
+        let ms1565 = [
+            "set-msi-keyboard-1565",
+            "--confirm-reversible-write",
+            "wave",
+            "device",
+            "50",
+            "100",
+            "ltr",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_msi_keyboard_write(&ms1565).unwrap());
+        assert_eq!(
+            parse_mystic_mode("smooth-spectrum-cycle").unwrap(),
+            MysticMode::SmoothSpectrumCycle
+        );
+        assert_eq!(parse_ms1565_zone("device").unwrap(), Ms1565Zone::Device);
+        assert!(parse_ms1565_mode("direct").is_err());
+    }
+
+    #[test]
+    fn a4tech_write_requires_reversible_guard() {
+        let wrong = ["set-a4tech-b820r", "--confirm-persistent-write", "112233"].map(String::from);
+        assert!(!dispatch_a4tech_bloody_write(&wrong).unwrap());
+
+        let wrong_mouse = [
+            "set-a4tech-bloody",
+            "--confirm-persistent-write",
+            "w60-pro",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_a4tech_bloody_write(&wrong_mouse).unwrap());
+        assert!(parse_bloody_device("b820r").is_err());
+    }
+
+    #[test]
+    fn msi_optix_write_requires_reversible_guard() {
+        let wrong = ["set-msi-optix-direct", "--confirm-persistent-write", "100"].map(String::from);
+        assert!(!dispatch_msi_optix_write(&wrong).unwrap());
+        assert_eq!(
+            parse_msi_optix_mode("double-meteor").unwrap(),
+            OptixMode::DoubleMeteor
+        );
+        assert!(parse_msi_optix_mode("direct").is_err());
+    }
+
+    #[test]
+    fn atc800_write_requires_persistent_guard_and_parses_full_surface() {
+        let wrong = [
+            "set-aorus-atc800",
+            "--confirm-reversible-write",
+            "both",
+            "tricolor",
+            "5",
+            "2",
+            "FF0000",
+            "FF00FF",
+            "FFFF00",
+        ]
+        .map(String::from);
+        assert!(!dispatch_atc800_write(&wrong).unwrap());
+        assert_eq!(parse_atc800_target("fans").unwrap(), Atc800Target::Fans);
+        assert_eq!(parse_atc800_target("both").unwrap(), Atc800Target::Both);
+        assert_eq!(
+            parse_atc800_mode("color-shift").unwrap(),
+            Atc800Mode::ColorShift
+        );
+        assert_eq!(
+            parse_atc800_mode("rainbow-loop").unwrap(),
+            Atc800Mode::RainbowLoop
+        );
+        assert!(parse_atc800_target("side").is_err());
+        assert!(parse_atc800_mode("direct").is_err());
+    }
+
+    #[test]
+    fn zet_write_requires_persistent_guard() {
+        let wrong = [
+            "set-zet-mode",
+            "--confirm-reversible-write",
+            "static",
+            "4",
+            "2",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_zet_write(&wrong).unwrap());
+        assert_eq!(
+            parse_zet_mode("rainbow-wave-cross").unwrap(),
+            ZetMode::RainbowWaveCross
+        );
+        assert!(parse_zet_mode("custom").is_err());
+    }
+
+    #[test]
+    fn edifier_write_guards_and_mode_parser_are_strict() {
+        let ambient_wrong = [
+            "set-edifier-ambient",
+            "--confirm-reversible-write",
+            "static",
+            "112233",
+            "3",
+            "5",
+        ]
+        .map(String::from);
+        assert!(!dispatch_edifier_write(&ambient_wrong).unwrap());
+        let screen_wrong = [
+            "set-edifier-screen-color",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_edifier_write(&screen_wrong).unwrap());
+        assert_eq!(
+            parse_edifier_ambient_mode("dynamic-shadows").unwrap(),
+            EdifierAmbientMode::DynamicShadows
+        );
+        assert!(parse_edifier_ambient_mode("direct").is_err());
+    }
+
+    #[test]
+    fn robobloq_writes_require_persistent_guard() {
+        let wrong = [
+            "set-robobloq-dynamic",
+            "--confirm-reversible-write",
+            "breathing",
+            "255",
+            "50",
+        ]
+        .map(String::from);
+        assert!(!dispatch_robobloq_write(&wrong).unwrap());
+        assert_eq!(
+            parse_robobloq_dynamic_mode("electric").unwrap(),
+            RobobloqDynamicMode::Electric
+        );
+        assert!(parse_robobloq_dynamic_mode("rhythm-rainbow").is_err());
+    }
+
+    #[test]
+    fn amd_wraith_writes_require_reversible_guard() {
+        let wrong = [
+            "set-amd-wraith-effect",
+            "--confirm-persistent-write",
+            "breathing",
+            "2",
+            "255",
+            "random",
+        ]
+        .map(String::from);
+        assert!(!dispatch_amd_wraith_write(&wrong).unwrap());
+        assert_eq!(
+            parse_amd_wraith_mode("swirl").unwrap(),
+            AmdWraithMode::Swirl
+        );
+        assert!(parse_amd_wraith_mode("morse").is_err());
+    }
+
+    #[test]
+    fn mintaka_write_requires_persistent_guard() {
+        let wrong = [
+            "set-mintaka-mode",
+            "--confirm-reversible-write",
+            "static",
+            "15",
+            "0",
+            "0",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_mintaka_write(&wrong).unwrap());
+
+        let invalid = [
+            "set-mintaka-mode",
+            "--confirm-persistent-write",
+            "unknown",
+            "15",
+            "0",
+            "0",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(dispatch_mintaka_write(&invalid).is_err());
+    }
+
+    #[test]
+    fn led_strip_write_requires_reversible_guard() {
+        let wrong = [
+            "set-led-strip",
+            "--confirm-persistent-write",
+            "adalight",
+            "/dev/ttyUSB0",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_led_strip_write(&wrong).unwrap());
+        let i2c = [
+            "set-led-strip",
+            "--confirm-reversible-write",
+            "basic_i2c",
+            "/dev/ttyUSB0",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(dispatch_led_strip_write(&i2c).is_err());
+    }
+
+    #[test]
+    fn linux_led_write_requires_explicit_reversible_guard() {
+        let wrong_guard = [
+            "set-linux-led",
+            "--confirm-persistent-write",
+            "fixture",
+            "r/",
+            "g/",
+            "b/",
+            "-",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&wrong_guard).unwrap());
+        assert_eq!(linux_led_path("-"), "");
+        assert_eq!(linux_led_path("/sys/class/leds/r/"), "/sys/class/leds/r/");
+    }
+
+    #[test]
+    fn riing_write_requires_explicit_reversible_guard() {
+        let wrong = [
+            "set-thermaltake-riing",
+            "--confirm-persistent-write",
+            "quad",
+            "1",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_riing_write(&wrong).unwrap());
+
+        let invalid_channel = [
+            "set-thermaltake-riing",
+            "--confirm-reversible-write",
+            "quad",
+            "6",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(dispatch_riing_write(&invalid_channel).is_err());
+    }
+
+    #[test]
+    fn hyperx_mouse_writes_require_the_correct_explicit_guard() {
+        let direct_wrong_guard = [
+            "set-hyperx-mouse-direct",
+            "--confirm-persistent-write",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_hyperx_mouse_write(&direct_wrong_guard).unwrap());
+
+        let save_wrong_guard = ["save-hyperx-dart", "--confirm-reversible-write"].map(String::from);
+        assert!(!dispatch_hyperx_mouse_write(&save_wrong_guard).unwrap());
+
+        let invalid_mode = [
+            "set-hyperx-dart",
+            "--confirm-reversible-write",
+            "unknown",
+            "100",
+            "50",
+            "112233",
+            "445566",
+        ]
+        .map(String::from);
+        assert!(dispatch_hyperx_mouse_write(&invalid_mode).is_err());
+    }
+
+    #[test]
+    fn das_keyboard_write_requires_explicit_reversible_guard() {
+        let wrong_guard =
+            ["set-das-keyboard", "--confirm-persistent-write", "direct"].map(String::from);
+        assert!(!dispatch_das_keyboard_write(&wrong_guard).unwrap());
+
+        let invalid_mode = [
+            "set-das-keyboard",
+            "--confirm-reversible-write",
+            "unknown-mode",
+        ]
+        .map(String::from);
+        assert!(dispatch_das_keyboard_write(&invalid_mode).is_err());
+    }
 
     #[test]
     fn rgb_parser_is_strict() {
@@ -6880,6 +28881,68 @@ mod tests {
         assert!(parse_rgb("#123456").is_err());
         assert!(parse_rgb("12345").is_err());
         assert!(parse_rgb("xyzxyz").is_err());
+    }
+
+    #[test]
+    fn dmx_settings_parser_and_reversible_guard_are_strict() {
+        let probe = ["Front|COM7|500|1|2|3|4".to_owned()];
+        let devices = parse_dmx_probe_specs(&probe).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].port, "COM7");
+        assert_eq!(devices[0].keepalive_time_ms, 500);
+        assert!(parse_dmx_probe_specs(&["bad|COM7|500|1|2|3".to_owned()]).is_err());
+
+        let write = ["Front|COM7|500|1|2|3|4|112233".to_owned()];
+        let (devices, colors) = parse_dmx_write_specs(&write).unwrap();
+        assert_eq!(devices[0].brightness_channel, 4);
+        assert_eq!(colors, [Rgb8::new(0x11, 0x22, 0x33)]);
+
+        let wrong_guard = [
+            "set-dmx",
+            "--confirm-persistent-write",
+            "255",
+            "Front|COM7|500|1|2|3|4|112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_dmx_write(&wrong_guard).unwrap());
+    }
+
+    #[test]
+    fn drgb_identity_topology_parser_and_reversible_guard_are_strict() {
+        let model = parse_drgb_identity("2486:3608").unwrap();
+        assert_eq!(model.vendor_id, 0x2486);
+        assert_eq!(model.product_id, 0x3608);
+        assert_eq!(model.channels, 8);
+        assert_eq!(
+            parse_drgb_zone_counts("1,0,2,0,0,0,0,0", 8).unwrap(),
+            [1, 0, 2, 0, 0, 0, 0, 0]
+        );
+        assert!(parse_drgb_identity("2486:FFFF").is_err());
+        assert!(parse_drgb_zone_counts("1,2", 8).is_err());
+
+        let wrong_guard = [
+            "set-drgb",
+            "--confirm-persistent-write",
+            "2486:3608",
+            "1,0,0,0,0,0,0,0",
+            "112233",
+        ]
+        .map(String::from);
+        assert!(!dispatch_drgb_write(&wrong_guard).unwrap());
+    }
+
+    #[test]
+    fn hyte_nexus_reversible_guard_is_strict() {
+        let wrong_guard = [
+            "set-hyte-nexus",
+            "--confirm-persistent-write",
+            "COM7",
+            "q60",
+            "0",
+            "010203",
+        ]
+        .map(String::from);
+        assert!(!dispatch_hyte_nexus_write(&wrong_guard).unwrap());
     }
 
     #[test]
@@ -6952,6 +29015,373 @@ mod tests {
         assert!(parse_aoc_keyboard_direction("cw").is_err());
     }
 
+    #[test]
+    fn lenovo_mode_parser_and_persistent_guard_are_strict() {
+        assert_eq!(
+            "rainbow-wave".parse::<LenovoMode>().unwrap(),
+            LenovoMode::RainbowWave
+        );
+        assert!("direct".parse::<LenovoMode>().is_err());
+
+        let args = [
+            "set-lenovo-motherboard-mode",
+            "--confirm-reversible-write",
+            "static",
+            "4",
+            "1",
+            "FF0000",
+            "0000FF",
+        ]
+        .map(String::from);
+        assert!(!dispatch_lenovo_write(&args).unwrap());
+    }
+
+    #[test]
+    fn sony_modes_and_reversible_guards_are_strict() {
+        assert_eq!(
+            "mic-pulse".parse::<SonyDualSenseMode>().unwrap(),
+            SonyDualSenseMode::MicPulse
+        );
+        assert!("static".parse::<SonyDualSenseMode>().is_err());
+
+        let ds4 = ["set-sony-ds4-color", "--confirm-persistent-write", "FF0000"].map(String::from);
+        assert!(!dispatch_sony_write(&ds4).unwrap());
+
+        let dualsense = [
+            "set-sony-dualsense",
+            "--confirm-persistent-write",
+            "direct",
+            "1",
+            "FF0000",
+            "000000",
+            "000000",
+            "000000",
+            "000000",
+            "000000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_sony_write(&dualsense).unwrap());
+    }
+
+    #[test]
+    fn trust_modes_and_persistent_guard_are_strict() {
+        assert_eq!(parse_trust_gxt114_mode("blink").unwrap(), Gxt114Mode::Blink);
+        assert_eq!(
+            parse_trust_gxt180_mode("color-shift").unwrap(),
+            Gxt180Mode::ColorShift
+        );
+        assert!(parse_trust_gxt114_mode("off").is_err());
+        assert!(parse_trust_gxt180_mode("colorshift").is_err());
+
+        let args = [
+            "set-trust-gxt114",
+            "--confirm-reversible-write",
+            "static",
+            "FF0000",
+            "162",
+            "18",
+        ]
+        .map(String::from);
+        assert!(!dispatch_trust_write(&args).unwrap());
+    }
+
+    #[test]
+    fn e131_destination_and_reversible_guard_are_strict() {
+        assert_eq!(e131_destination("multicast"), "");
+        assert_eq!(e131_destination("192.0.2.10"), "192.0.2.10");
+
+        let args = [
+            "set-e131",
+            "--confirm-persistent-write",
+            "multicast",
+            "1",
+            "1",
+            "512",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_e131_write(&args).unwrap());
+    }
+
+    #[test]
+    fn ddp_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-ddp",
+            "--confirm-persistent-write",
+            "192.0.2.1",
+            "4048",
+            "100",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_ddp_write(&args).unwrap());
+    }
+
+    #[test]
+    fn skydimo_serial_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-skydimo-serial",
+            "--confirm-persistent-write",
+            "2",
+            "FF0000",
+            "00FF00",
+        ]
+        .map(String::from);
+        assert!(!dispatch_skydimo_serial_write(&args).unwrap());
+    }
+
+    #[test]
+    fn fan_bus_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-fanbus",
+            "--confirm-persistent-write",
+            "COM9",
+            "3",
+            "FF0000",
+            "00FF00",
+            "0000FF",
+            "FFFFFF",
+        ]
+        .map(String::from);
+        assert!(!dispatch_fan_bus_write(&args).unwrap());
+    }
+
+    #[test]
+    fn oks_write_requires_explicit_reversible_guard() {
+        let direct = ["set-oks-direct", "--confirm-persistent-write", "FF0000"].map(String::from);
+        assert!(!dispatch_oks_write(&direct).unwrap());
+
+        let mode = [
+            "set-oks-mode",
+            "--confirm-persistent-write",
+            "direct",
+            "2",
+            "2",
+            "right",
+        ]
+        .map(String::from);
+        assert!(!dispatch_oks_write(&mode).unwrap());
+    }
+
+    #[test]
+    fn nollie_write_requires_explicit_reversible_guard() {
+        let zone = [
+            "set-nollie-zone",
+            "--confirm-persistent-write",
+            "0",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_nollie_write(&zone).unwrap());
+
+        let size = [
+            "set-nollie-zone-size",
+            "--confirm-persistent-write",
+            "0",
+            "42",
+        ]
+        .map(String::from);
+        assert!(!dispatch_nollie_write(&size).unwrap());
+    }
+
+    #[test]
+    fn elgato_key_light_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-elgato-key-light",
+            "--confirm-persistent-write",
+            "192.0.2.1",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&args).unwrap());
+    }
+
+    #[test]
+    fn espurna_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-espurna",
+            "--confirm-persistent-write",
+            "192.0.2.10",
+            "80",
+            "secret",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&args).unwrap());
+    }
+
+    #[test]
+    fn govee_writes_require_explicit_reversible_guard() {
+        let static_args = [
+            "set-govee-static",
+            "--confirm-persistent-write",
+            "192.0.2.30",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&static_args).unwrap());
+
+        let direct_args = [
+            "set-govee-direct",
+            "--confirm-persistent-write",
+            "192.0.2.30",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&direct_args).unwrap());
+    }
+
+    #[test]
+    fn philips_wiz_writes_require_explicit_reversible_guard() {
+        let direct = [
+            "set-philips-wiz-direct",
+            "--confirm-persistent-write",
+            "192.0.2.20",
+            "1",
+            "1",
+            "Average",
+            "FF0000",
+            "100",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&direct).unwrap());
+
+        let scene = [
+            "set-philips-wiz-scene",
+            "--confirm-persistent-write",
+            "192.0.2.20",
+            "1",
+            "100",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&scene).unwrap());
+    }
+
+    #[test]
+    fn elgato_light_strip_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-elgato-light-strip",
+            "--confirm-persistent-write",
+            "192.0.2.1",
+            "FF0000",
+            "100",
+        ]
+        .map(String::from);
+        assert!(!dispatch_write(&args).unwrap());
+    }
+
+    #[test]
+    fn blinkytape_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-blinkytape",
+            "--confirm-persistent-write",
+            "COM_TEST",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_blinkytape_write(&args).unwrap());
+    }
+
+    #[test]
+    fn arctic_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-arctic-rgb",
+            "--confirm-persistent-write",
+            "FF0000",
+            "00FF00",
+            "0000FF",
+            "FFFFFF",
+        ]
+        .map(String::from);
+        assert!(!dispatch_arctic_write(&args).unwrap());
+    }
+
+    #[test]
+    fn hue_plus_write_requires_explicit_reversible_guard() {
+        let args = [
+            "set-nzxt-hue-plus-direct",
+            "--confirm-persistent-write",
+            "COM_TEST",
+            "0",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_hue_plus_write(&args).unwrap());
+
+        let invalid = [
+            "set-nzxt-hue-plus-effect",
+            "--confirm-reversible-write",
+            "COM_TEST",
+            "0",
+            "alert",
+            "2",
+            "right",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(dispatch_hue_plus_write(&invalid).is_err());
+    }
+
+    #[test]
+    fn kraken_write_requires_explicit_reversible_guard() {
+        let direct = [
+            "set-nzxt-kraken-direct",
+            "--confirm-persistent-write",
+            "x2",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_kraken_write(&direct).unwrap());
+
+        let effect = [
+            "set-nzxt-kraken-effect",
+            "--confirm-persistent-write",
+            "m2",
+            "ring",
+            "3",
+            "2",
+            "right",
+            "0",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_kraken_write(&effect).unwrap());
+    }
+
+    #[test]
+    fn zalman_write_requires_explicit_reversible_guard() {
+        let direct = [
+            "set-zalman-z-sync-direct",
+            "--confirm-persistent-write",
+            "0",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_zalman_write(&direct).unwrap());
+
+        let effect = [
+            "set-zalman-z-sync-effect",
+            "--confirm-persistent-write",
+            "0",
+            "40",
+            "3",
+            "1",
+            "right",
+            "fixed",
+            "FF0000",
+        ]
+        .map(String::from);
+        assert!(!dispatch_zalman_write(&effect).unwrap());
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_bios_registry_parser_keeps_spaced_values() {
@@ -6969,4 +29399,1126 @@ HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS
             Some("Raider A18 HX A9WJG")
         );
     }
+}
+
+fn probe_cherry() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|e| match_cherry(e).map(|m| (e, m)))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact supported Cherry keyboard endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed with enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_das_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_das_keyboard(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported Das Keyboard RGB endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed without opening a device, querying firmware, or writing a feature report."
+    );
+    Ok(())
+}
+
+/// Builds one Cougar 700K EVO mode command. `color` is `RRGGBB` or the literal `random`.
+fn cougar_keyboard_mode_command(
+    [mode, speed, brightness, direction, color]: [&str; 5],
+    save: bool,
+) -> Result<CougarKeyboardCommand, Box<dyn Error>> {
+    let random = color == "random";
+    Ok(CougarKeyboardCommand::Mode {
+        mode: parse_cougar_keyboard_mode(mode)?,
+        speed: parse_u8_decimal(speed, "speed")?,
+        brightness: parse_u8_decimal(brightness, "brightness")?,
+        direction: parse_cougar_keyboard_direction(direction)?,
+        color: if random {
+            Rgb8::BLACK
+        } else {
+            parse_rgb(color)?
+        },
+        random,
+        save,
+    })
+}
+
+fn dispatch_cougar_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-cougar-keyboard-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != COUGAR_KEYBOARD_LED_COUNT {
+                return Err(format!(
+                    "Cougar 700K EVO requires {COUGAR_KEYBOARD_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_cougar_keyboard(CougarKeyboardCommand::Direct(colors))?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            speed,
+            brightness,
+            direction,
+            color,
+        ] if command == "set-cougar-keyboard-mode"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            set_cougar_keyboard(cougar_keyboard_mode_command(
+                [mode, speed, brightness, direction, color],
+                false,
+            )?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            speed,
+            brightness,
+            direction,
+            color,
+        ] if command == "save-cougar-keyboard-mode"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            set_cougar_keyboard(cougar_keyboard_mode_command(
+                [mode, speed, brightness, direction, color],
+                true,
+            )?)?;
+            Ok(true)
+        }
+        [command, confirmation, brightness, bottom, wheel, logo]
+            if command == "set-cougar-revenger-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_cougar_revenger(CougarRevengerCommand::Direct {
+                colors: [parse_rgb(bottom)?, parse_rgb(wheel)?, parse_rgb(logo)?],
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-cougar-revenger-off"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_cougar_revenger(CougarRevengerCommand::Off)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-cougar-revenger-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb_colors(colors)?;
+            let colors: [Rgb8; 7] = parsed.try_into().map_err(|values: Vec<Rgb8>| {
+                format!(
+                    "Cougar Revenger ST effect requires 7 colors, got {}",
+                    values.len()
+                )
+            })?;
+            set_cougar_revenger(CougarRevengerCommand::Mode {
+                mode: parse_cougar_revenger_mode(mode)?,
+                colors,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn probe_cougar() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_cougar(endpoint).map(|device| (endpoint, device)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported Cougar lighting endpoint found.");
+    } else {
+        for (endpoint, device) in exact {
+            let name = match device {
+                CougarDevice::Keyboard700kEvo => "Cougar 700K EVO Gaming Keyboard",
+                CougarDevice::RevengerSt => "Cougar Revenger ST",
+            };
+            println!(
+                "Found {name}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_witmod_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_witmod(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No Witmod keyboard interface-2 endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Witmod shared lighting endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+        println!(
+            "GK8110 vs GK8120 requires the native 0x0D device-info exchange; the probe intentionally does not open the device or send that request."
+        );
+    }
+    println!(
+        "Probe completed with HID metadata only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn parse_witmod_mode(value: &str) -> Result<WitmodMode, Box<dyn Error>> {
+    Ok(match value {
+        "static" => WitmodMode::Static,
+        "wave" => WitmodMode::Wave,
+        "breathing" => WitmodMode::Breathing,
+        "radar" => WitmodMode::Radar,
+        "star" => WitmodMode::StarInteractive,
+        "line" => WitmodMode::LineInteractive,
+        "ripple" => WitmodMode::RippleInteractive,
+        "stars" => WitmodMode::Stars,
+        "cross" => WitmodMode::CrossInteractive,
+        "horizontal-bars" => WitmodMode::HorizontalBarsInteractive,
+        "ripple-random" => WitmodMode::RippleRandom,
+        "running-line" => WitmodMode::RunningLine,
+        "fireworks" => WitmodMode::FireworksInteractive,
+        _ => return Err(format!("unsupported Witmod mode: {value}").into()),
+    })
+}
+
+fn parse_witmod_direction(value: &str) -> Result<WitmodDirection, Box<dyn Error>> {
+    Ok(match value {
+        "left" => WitmodDirection::Left,
+        "right" => WitmodDirection::Right,
+        "up" => WitmodDirection::Up,
+        "down" => WitmodDirection::Down,
+        "horizontal" => WitmodDirection::Horizontal,
+        "vertical" => WitmodDirection::Vertical,
+        _ => return Err(format!("unsupported Witmod direction: {value}").into()),
+    })
+}
+
+#[derive(Clone, Debug)]
+enum WitmodCommand {
+    Direct(Vec<Rgb8>),
+    Mode {
+        mode: WitmodMode,
+        brightness: u8,
+        speed: u8,
+        direction: WitmodDirection,
+        colors: WitmodModeColors,
+    },
+}
+
+#[derive(Debug)]
+struct WitmodBackend {
+    output: HidOutput<WITMOD_REPORT_LEN>,
+    model: WitmodModel,
+}
+
+#[derive(Debug)]
+struct WitmodBackendError(String);
+
+impl fmt::Display for WitmodBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for WitmodBackendError {}
+
+impl ControllerBackend for WitmodBackend {
+    type Barrier = WitmodCommand;
+    type Error = WitmodBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        WitmodDirectTransaction::new(self.model, &vec![color; self.model.led_count()])
+            .map_err(|error| WitmodBackendError(error.to_string()))?
+            .apply(&mut self.output)
+            .map_err(|error| WitmodBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            WitmodCommand::Direct(colors) => WitmodDirectTransaction::new(self.model, &colors)
+                .map_err(|error| WitmodBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| WitmodBackendError(error.to_string())),
+            WitmodCommand::Mode {
+                mode,
+                brightness,
+                speed,
+                direction,
+                colors,
+            } => WitmodModeTransaction::new(mode, brightness, speed, direction, colors)
+                .map_err(|error| WitmodBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| WitmodBackendError(error.to_string())),
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn find_witmod_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_witmod);
+    let endpoint = exact.next().ok_or("Witmod keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Witmod keyboard endpoint found; refusing to choose".into());
+    }
+    Ok(endpoint)
+}
+
+fn set_witmod(command: WitmodCommand) -> Result<(), Box<dyn Error>> {
+    match &command {
+        WitmodCommand::Direct(colors) => {
+            if colors.len() != WITMOD_TKL_LED_COUNT && colors.len() != WITMOD_FULL_LED_COUNT {
+                return Err(format!(
+                    "Witmod Direct requires either {WITMOD_TKL_LED_COUNT} TKL colors or {WITMOD_FULL_LED_COUNT} full-size colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+        }
+        WitmodCommand::Mode {
+            mode,
+            brightness,
+            speed,
+            direction,
+            colors,
+        } => {
+            WitmodModeTransaction::new(*mode, *brightness, *speed, *direction, *colors)?;
+        }
+    }
+    let endpoint = find_witmod_endpoint()?;
+    let mut output = HidOutput::<WITMOD_REPORT_LEN>::open_matching(&endpoint, WITMOD_MATCH)?;
+    let info = query_witmod_info(&mut output)?;
+    if let WitmodCommand::Direct(colors) = &command {
+        WitmodDirectTransaction::new(info.model, colors)?;
+    }
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(97).expect("ninety-seven is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(
+        target,
+        WitmodBackend {
+            output,
+            model: info.model,
+        },
+        4,
+    )?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("Witmod command was unexpectedly superseded".into())
+        }
+    }
+}
+
+fn dispatch_witmod_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-witmod-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_witmod(WitmodCommand::Direct(parse_rgb_colors(colors)?))?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            foreground,
+            background,
+        ] if command == "set-witmod-mode" && confirmation == "--confirm-reversible-write" => {
+            set_witmod(WitmodCommand::Mode {
+                mode: parse_witmod_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction: parse_witmod_direction(direction)?,
+                colors: WitmodModeColors::Fixed {
+                    foreground: parse_rgb(foreground)?,
+                    background: parse_rgb(background)?,
+                },
+            })?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            random,
+        ] if command == "set-witmod-mode"
+            && confirmation == "--confirm-reversible-write"
+            && random == "random" =>
+        {
+            set_witmod(WitmodCommand::Mode {
+                mode: parse_witmod_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction: parse_witmod_direction(direction)?,
+                colors: WitmodModeColors::Random {
+                    foreground: Rgb8::new(255, 255, 255),
+                },
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_witmod_usage() {
+    eprintln!(
+        "  openrustygb probe-witmod-keyboard\n  \
+         openrustygb set-witmod-direct --confirm-reversible-write <87-or-104-RRGGBB-colors>\n  \
+         openrustygb set-witmod-mode --confirm-reversible-write <static|wave|breathing|radar|star|line|ripple|stars|cross|horizontal-bars|ripple-random|running-line|fireworks> <brightness-0-4> <speed-0-4> <left|right|up|down|horizontal|vertical> <foreground-RRGGBB> <background-RRGGBB>\n  \
+         openrustygb set-witmod-mode --confirm-reversible-write <mode> <brightness-0-4> <speed-0-4> <direction> random"
+    );
+}
+
+fn probe_asus_legacy_usb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_asus_legacy(endpoint).map(|device| (endpoint, device)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported ASUS legacy USB lighting endpoint found.");
+    } else {
+        for (endpoint, device) in exact {
+            println!(
+                "Found {}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, release {:04X}",
+                device.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.release_number
+            );
+        }
+    }
+    println!(
+        "Probe completed with HID metadata only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn parse_asus_cerberus_mode(value: &str) -> Result<AsusCerberusMode, Box<dyn Error>> {
+    Ok(match value {
+        "static" => AsusCerberusMode::Static,
+        "breathing" => AsusCerberusMode::Breathing,
+        "reactive" => AsusCerberusMode::Reactive,
+        "explosion" => AsusCerberusMode::Explosion,
+        "spectrum-cycle" => AsusCerberusMode::SpectrumCycle,
+        "rainbow-wave" => AsusCerberusMode::RainbowWave,
+        "custom" => AsusCerberusMode::Custom,
+        _ => return Err(format!("unsupported ASUS Cerberus mode: {value}").into()),
+    })
+}
+
+fn parse_asus_cerberus_direction(value: &str) -> Result<AsusCerberusDirection, Box<dyn Error>> {
+    Ok(match value {
+        "vertical" => AsusCerberusDirection::Vertical,
+        "horizontal" => AsusCerberusDirection::Horizontal,
+        "left" => AsusCerberusDirection::Left,
+        "right" => AsusCerberusDirection::Right,
+        _ => return Err(format!("unsupported ASUS Cerberus direction: {value}").into()),
+    })
+}
+
+fn parse_asus_sagaris_mode(value: &str) -> Result<AsusSagarisMode, Box<dyn Error>> {
+    Ok(match value {
+        "off" => AsusSagarisMode::Off,
+        "static" => AsusSagarisMode::Static,
+        "spiral" => AsusSagarisMode::Spiral,
+        "custom" => AsusSagarisMode::Custom,
+        "breathing" => AsusSagarisMode::Breathing,
+        "reactive" => AsusSagarisMode::Reactive,
+        "starry-night" => AsusSagarisMode::StarryNight,
+        "laser" => AsusSagarisMode::Laser,
+        _ => return Err(format!("unsupported ASUS Sagaris mode: {value}").into()),
+    })
+}
+
+#[derive(Clone, Debug)]
+enum AsusCerberusCommand {
+    Mode {
+        mode: AsusCerberusMode,
+        color: Rgb8,
+        direction: AsusCerberusDirection,
+        brightness: u8,
+    },
+    Custom {
+        brightness: u8,
+        colors: Vec<Rgb8>,
+    },
+}
+
+#[derive(Debug)]
+struct AsusCerberusBackend {
+    output: HidOutput<ASUS_CERBERUS_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+struct AsusLegacyBackendError(String);
+
+impl fmt::Display for AsusLegacyBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for AsusLegacyBackendError {}
+
+impl AsusCerberusBackend {
+    fn initialize(mut output: HidOutput<ASUS_CERBERUS_REPORT_LEN>) -> Result<Self, Box<dyn Error>> {
+        CerberusInitialization::default().apply(&mut output)?;
+        Ok(Self { output })
+    }
+}
+
+impl ControllerBackend for AsusCerberusBackend {
+    type Barrier = AsusCerberusCommand;
+    type Error = AsusLegacyBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        CerberusModeTransaction::new(
+            AsusCerberusMode::Static,
+            color,
+            AsusCerberusDirection::Vertical,
+            4,
+        )
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+        .apply(&mut self.output)
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            AsusCerberusCommand::Mode {
+                mode,
+                color,
+                direction,
+                brightness,
+            } => CerberusModeTransaction::new(mode, color, direction, brightness)
+                .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| AsusLegacyBackendError(error.to_string())),
+            AsusCerberusCommand::Custom { brightness, colors } => {
+                CerberusModeTransaction::new(
+                    AsusCerberusMode::Custom,
+                    Rgb8::BLACK,
+                    AsusCerberusDirection::Left,
+                    brightness,
+                )
+                .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| AsusLegacyBackendError(error.to_string()))?;
+                CerberusCustomColors::new(&colors)
+                    .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+                    .apply(&mut self.output)
+                    .map_err(|error| AsusLegacyBackendError(error.to_string()))
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn find_asus_legacy_endpoint(
+    expected: AsusLegacyDevice,
+) -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_asus_legacy(endpoint) == Some(expected));
+    let endpoint = exact
+        .next()
+        .ok_or_else(|| format!("{} endpoint not found", expected.name()))?;
+    if exact.next().is_some() {
+        return Err(format!(
+            "more than one {} endpoint found; refusing to choose",
+            expected.name()
+        )
+        .into());
+    }
+    Ok(endpoint)
+}
+
+fn set_asus_cerberus(command: AsusCerberusCommand) -> Result<(), Box<dyn Error>> {
+    match &command {
+        AsusCerberusCommand::Mode {
+            mode,
+            color,
+            direction,
+            brightness,
+        } => {
+            CerberusModeTransaction::new(*mode, *color, *direction, *brightness)?;
+        }
+        AsusCerberusCommand::Custom { brightness, colors } => {
+            CerberusModeTransaction::new(
+                AsusCerberusMode::Custom,
+                Rgb8::BLACK,
+                AsusCerberusDirection::Left,
+                *brightness,
+            )?;
+            CerberusCustomColors::new(colors)?;
+        }
+    }
+    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::CerberusMech)?;
+    let output = HidOutput::<ASUS_CERBERUS_REPORT_LEN>::open_matching(
+        &endpoint,
+        AsusLegacyDevice::CerberusMech.matcher(),
+    )?;
+    let backend = AsusCerberusBackend::initialize(output)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(93).expect("ninety-three is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, backend, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("ASUS Cerberus command was unexpectedly superseded".into())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AsusSagarisCommand {
+    mode: AsusSagarisMode,
+    brightness: u8,
+    speed: u8,
+    colors: Vec<Rgb8>,
+    mode_changed: bool,
+}
+
+#[derive(Debug)]
+struct AsusSagarisBackend {
+    output: HidOutput<ASUS_SAGARIS_REPORT_LEN>,
+}
+
+impl ControllerBackend for AsusSagarisBackend {
+    type Barrier = AsusSagarisCommand;
+    type Error = AsusLegacyBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        SagarisModeTransaction::new(AsusSagarisMode::Static, 3, 0, &[color], false)
+            .map_err(|error| AsusLegacyBackendError(error.into()))?
+            .apply(&mut self.output)
+            .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        SagarisModeTransaction::new(
+            command.mode,
+            command.brightness,
+            command.speed,
+            &command.colors,
+            command.mode_changed,
+        )
+        .map_err(|error| AsusLegacyBackendError(error.into()))?
+        .apply(&mut self.output)
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn set_asus_sagaris(command: AsusSagarisCommand) -> Result<(), Box<dyn Error>> {
+    SagarisModeTransaction::new(
+        command.mode,
+        command.brightness,
+        command.speed,
+        &command.colors,
+        command.mode_changed,
+    )?;
+    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::SagarisGk1100)?;
+    let output = HidOutput::<ASUS_SAGARIS_REPORT_LEN>::open_matching(
+        &endpoint,
+        AsusLegacyDevice::SagarisGk1100.matcher(),
+    )?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(94).expect("ninety-four is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, AsusSagarisBackend { output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("ASUS Sagaris command was unexpectedly superseded".into())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AsusStrixCommand(AsusStrixMode);
+
+#[derive(Debug)]
+struct AsusStrixBackend {
+    output: HidOutput<ASUS_STRIX_REPORT_LEN>,
+}
+
+impl ControllerBackend for AsusStrixBackend {
+    type Barrier = AsusStrixCommand;
+    type Error = AsusLegacyBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        StrixModeTransaction::new(if color == Rgb8::BLACK {
+            AsusStrixMode::Off
+        } else {
+            AsusStrixMode::On
+        })
+        .apply(&mut self.output)
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        StrixModeTransaction::new(command.0)
+            .apply(&mut self.output)
+            .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn set_asus_strix(mode: AsusStrixMode) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::RogStrixClaw)?;
+    let output = HidOutput::<ASUS_STRIX_REPORT_LEN>::open_matching(
+        &endpoint,
+        AsusLegacyDevice::RogStrixClaw.matcher(),
+    )?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(95).expect("ninety-five is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, AsusStrixBackend { output }, 4)?;
+    let outcome = actor
+        .submit_barrier(target, AsusStrixCommand(mode))?
+        .wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("ASUS Strix Claw command was unexpectedly superseded".into())
+        }
+    }
+}
+
+fn dispatch_asus_legacy_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, brightness, direction, color]
+            if command == "set-asus-cerberus-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asus_cerberus(AsusCerberusCommand::Mode {
+                mode: parse_asus_cerberus_mode(mode)?,
+                color: parse_rgb(color)?,
+                direction: parse_asus_cerberus_direction(direction)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-asus-cerberus-custom"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != ASUS_CERBERUS_LED_COUNT {
+                return Err(format!(
+                    "ASUS Cerberus Custom requires {ASUS_CERBERUS_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_asus_cerberus(AsusCerberusCommand::Custom {
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                colors,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed]
+            if command == "set-asus-sagaris-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asus_sagaris(AsusSagarisCommand {
+                mode: parse_asus_sagaris_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                colors: Vec::new(),
+                mode_changed: true,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-asus-sagaris-settings"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asus_sagaris(AsusSagarisCommand {
+                mode: parse_asus_sagaris_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                colors: parse_rgb_colors(colors)?,
+                mode_changed: false,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-asus-strix-claw" && confirmation == "--confirm-persistent-write" =>
+        {
+            let mode = match mode.as_str() {
+                "off" => AsusStrixMode::Off,
+                "on" => AsusStrixMode::On,
+                _ => return Err("ASUS Strix Claw mode must be on or off".into()),
+            };
+            set_asus_strix(mode)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_asus_legacy_usage() {
+    eprintln!(
+        "  openrustygb probe-asus-legacy-usb\n  \
+         openrustygb set-asus-cerberus-mode --confirm-persistent-write <static|breathing|reactive|explosion|spectrum-cycle|rainbow-wave> <brightness-0-4> <vertical|horizontal|left|right> RRGGBB\n  \
+         openrustygb set-asus-cerberus-custom --confirm-persistent-write <brightness-0-4> <105-RRGGBB-colors>\n  \
+         openrustygb set-asus-sagaris-mode --confirm-persistent-write <off|static|spiral|custom|breathing|reactive|starry-night|laser> <brightness-0-3> <speed-0-3>\n  \
+         openrustygb set-asus-sagaris-settings --confirm-persistent-write <mode> <brightness-0-3> <speed-0-3> <mode-colors>\n  \
+         openrustygb set-asus-strix-claw --confirm-persistent-write <off|on>"
+    );
+}
+
+fn parse_cherry_mode(value: &str) -> Result<CherryMode, Box<dyn Error>> {
+    Ok(match value {
+        "wave" => CherryMode::Wave,
+        "spectrum" => CherryMode::Spectrum,
+        "breathing" => CherryMode::Breathing,
+        "static" => CherryMode::Static,
+        "radar" => CherryMode::Radar,
+        "vortex" => CherryMode::Vortex,
+        "fire" => CherryMode::Fire,
+        "stars" => CherryMode::Stars,
+        "custom" => CherryMode::Custom,
+        "rolling" => CherryMode::Rolling,
+        "rain" => CherryMode::Rain,
+        "curve" => CherryMode::Curve,
+        "wave-mid" => CherryMode::WaveMid,
+        "scan" => CherryMode::Scan,
+        "radiation" => CherryMode::Radiation,
+        "ripples" => CherryMode::Ripples,
+        "single-key" => CherryMode::SingleKey,
+        _ => return Err(format!("unknown Cherry mode {value}").into()),
+    })
+}
+
+fn find_cherry_endpoint() -> Result<
+    (
+        openrustygb_driver_api::HidEndpointInfo,
+        openrustygb_driver_cherry_keyboard::CherryModel,
+    ),
+    Box<dyn Error>,
+> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_cherry(&endpoint).map(|model| (endpoint, model)));
+    let found = exact
+        .next()
+        .ok_or("exact supported Cherry keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported Cherry keyboard endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(found)
+}
+
+fn set_cherry_custom(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != CHERRY_LED_COUNT {
+        return Err(format!(
+            "Cherry custom mode requires {CHERRY_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let (endpoint, model) = find_cherry_endpoint()?;
+    let mut io =
+        HidOutput::<CHERRY_REPORT_LEN>::open_matching(&endpoint, cherry_matcher(model.product_id))?;
+    apply_cherry_colors(&mut io, colors)?;
+    println!("Applied one guarded persistent Cherry custom-color transaction.");
+    Ok(())
+}
+
+fn set_cherry_mode(settings: CherryModeSettings) -> Result<(), Box<dyn Error>> {
+    let (endpoint, model) = find_cherry_endpoint()?;
+    if !cherry_supports_mode(model, settings.mode) {
+        return Err(format!(
+            "{} does not expose the requested unofficial Cherry mode",
+            model.name
+        )
+        .into());
+    }
+    let mut io =
+        HidOutput::<CHERRY_REPORT_LEN>::open_matching(&endpoint, cherry_matcher(model.product_id))?;
+    apply_cherry_mode(&mut io, settings)?;
+    println!("Applied one guarded persistent Cherry hardware-mode transaction.");
+    Ok(())
+}
+
+fn dispatch_cherry_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-cherry-custom" && confirmation == "--confirm-persistent-write" =>
+        {
+            set_cherry_custom(&parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, color]
+            if command == "set-cherry-mode" && confirmation == "--confirm-persistent-write" =>
+        {
+            let (random, color) = if color == "random" {
+                (true, Rgb8 { r: 0, g: 0, b: 0 })
+            } else {
+                (false, parse_rgb(color)?)
+            };
+            set_cherry_mode(CherryModeSettings {
+                mode: parse_cherry_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction: 0,
+                random,
+                color,
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_cherry_usage() {
+    eprintln!(
+        "  openrustygb probe-cherry-keyboard\n  openrustygb set-cherry-custom --confirm-persistent-write <126-RRGGBB-colors>\n  openrustygb set-cherry-mode --confirm-persistent-write <mode> <brightness-0-4> <speed-0-4> <random|RRGGBB>"
+    );
+}
+
+fn probe_winbond_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_winbond(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No Winbond Gaming Keyboard lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Winbond Gaming Keyboard lighting endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe is enumeration-only; it did not open the device or write hardware state.");
+    Ok(())
+}
+
+fn parse_winbond_mode(input: &str) -> Result<WinbondMode, Box<dyn Error>> {
+    Ok(match input {
+        "static" => WinbondMode::Static,
+        "breathing" => WinbondMode::Breathing,
+        "wave" => WinbondMode::Wave,
+        "neon" => WinbondMode::Neon,
+        "snake" => WinbondMode::Snake,
+        "reactive" => WinbondMode::Reactive,
+        "aurora" => WinbondMode::Aurora,
+        "ripple" => WinbondMode::Ripple,
+        "direct" => WinbondMode::Direct,
+        _ => return Err(format!("unsupported Winbond mode: {input}").into()),
+    })
+}
+
+fn parse_winbond_direction(input: &str) -> Result<WinbondDirection, Box<dyn Error>> {
+    Ok(match input {
+        "left" => WinbondDirection::Left,
+        "right" => WinbondDirection::Right,
+        "up" => WinbondDirection::Up,
+        "down" => WinbondDirection::Down,
+        "horizontal" => WinbondDirection::Horizontal,
+        "vertical" => WinbondDirection::Vertical,
+        _ => return Err(format!("unsupported Winbond direction: {input}").into()),
+    })
+}
+
+fn find_winbond() -> Result<HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_winbond);
+    let endpoint = exact
+        .next()
+        .ok_or("Winbond Gaming Keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one Winbond Gaming Keyboard endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(endpoint)
+}
+
+fn dispatch_winbond_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-winbond-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            let endpoint = find_winbond()?;
+            let model = if endpoint
+                .product
+                .as_deref()
+                .is_some_and(|name| name.contains("TKL"))
+            {
+                WinbondModel::Tkl
+            } else {
+                WinbondModel::Full
+            };
+            let transaction = WinbondDirectTransaction::new(model, &colors)?;
+            let mut output =
+                HidOutput::<WINBOND_REPORT_LEN>::open_matching(&endpoint, WINBOND_MATCH)?;
+            let _info = query_winbond_info(&mut output)?;
+            transaction.apply(&mut output)?;
+            println!("Applied one explicitly confirmed reversible Winbond Direct transaction.");
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            foreground,
+            background,
+        ] if command == "set-winbond-mode" && confirmation == "--confirm-reversible-write" => {
+            let mode = parse_winbond_mode(mode)?;
+            let direction = parse_winbond_direction(direction)?;
+            let transaction = WinbondModeTransaction::new(
+                mode,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                direction,
+                WinbondModeColors::Fixed {
+                    foreground: parse_rgb(foreground)?,
+                    background: parse_rgb(background)?,
+                },
+            )?;
+            let endpoint = find_winbond()?;
+            let mut output =
+                HidOutput::<WINBOND_REPORT_LEN>::open_matching(&endpoint, WINBOND_MATCH)?;
+            transaction.apply(&mut output)?;
+            println!(
+                "Applied one explicitly confirmed reversible Winbond hardware-mode transaction."
+            );
+            Ok(true)
+        }
+        [command, ..] if command == "set-winbond-direct" => Err(
+            "set-winbond-direct requires --confirm-reversible-write before any hardware open/write"
+                .into(),
+        ),
+        [command, ..] if command == "set-winbond-mode" => Err(
+            "set-winbond-mode requires --confirm-reversible-write before any hardware open/write"
+                .into(),
+        ),
+        _ => Ok(false),
+    }
+}
+
+fn print_winbond_usage() {
+    eprintln!(
+        "  openrustygb probe-winbond-keyboard\n  openrustygb set-winbond-direct --confirm-reversible-write <87-or-104-RRGGBB-colors>\n  openrustygb set-winbond-mode --confirm-reversible-write <static|breathing|wave|neon|snake|reactive|aurora|ripple|direct> <brightness-0-4> <speed-0-4> <left|right|up|down|horizontal|vertical> <foreground-RRGGBB> <background-RRGGBB>"
+    );
 }

@@ -26,6 +26,11 @@ headers, Qt resources, and native build descriptions. The release workflow must
 also audit `cargo tree` and packaged binaries for native C/C++ build or linkage
 before the first parity tag.
 
-The current development checkout is expected to fail the Rust-only gate while
-the pinned reference tree remains. No installer or parity release may be
-published in that state.
+On 2026-12-26 the strict source audit and local Windows workspace checks
+passed. The source scan does not inspect compiled dependencies. The USB backend now uses
+`nusb` and the lockfile no longer contains `rusb` or `libusb1-sys`. On Windows
+the HID backend uses `windows-native`. The macOS target uses the [Rust hidra fork](../../vendor/hidra/OPENRUSTYGB.md).
+Keep the dependency gate open until native tests verify exclusive open, interrupt input, control reports, descriptors,
+interface matching, and teardown on immediate close or disconnect. Release
+binaries, other platforms and feature parity still need independent verification.
+Publication requires explicit owner authorization.

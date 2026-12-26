@@ -1,0 +1,13 @@
+{
+    "Client": {
+        "client_name": "OpenRGB",
+        "note": "say \"hi\"",
+        "port": 6742
+    },
+    "Detectors": {
+        "detectors": {
+            "Logitech G213": true
+        },
+        "hidden_devices": []
+    }
+}

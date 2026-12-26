@@ -1,0 +1,63 @@
+{
+    "profile_version": 6,
+    "profile_name": "Demo",
+    "controllers": [
+        {
+            "description": "HID: demo",
+            "location": "HID: /dev/hidraw0",
+            "name": "Demo Keyboard",
+            "serial": "ABC",
+            "vendor": "Demo",
+            "version": "1.0",
+            "display_name": "Demo Keyboard",
+            "active_mode": 0,
+            "flags": 0,
+            "type": 0,
+            "colors": [
+                1122867
+            ],
+            "leds": [
+                {
+                    "name": "Key"
+                }
+            ],
+            "modes": [
+                {
+                    "name": "Direct",
+                    "flags": 1,
+                    "speed_min": 0,
+                    "speed_max": 0,
+                    "brightness_min": 0,
+                    "brightness_max": 0,
+                    "colors_min": 0,
+                    "colors_max": 0,
+                    "speed": 0,
+                    "brightness": 0,
+                    "direction": 0,
+                    "color_mode": 1,
+                    "colors": [
+                        1122867
+                    ]
+                }
+            ],
+            "zones": [
+                {
+                    "name": "Keyboard",
+                    "display_name": "Keyboard",
+                    "type": 1,
+                    "leds_count": 1,
+                    "leds_min": 1,
+                    "leds_max": 1,
+                    "matrix_map": {
+                        "height": 1,
+                        "width": 1,
+                        "map": [
+                            0
+                        ]
+                    },
+                    "flags": 0
+                }
+            ]
+        }
+    ]
+}

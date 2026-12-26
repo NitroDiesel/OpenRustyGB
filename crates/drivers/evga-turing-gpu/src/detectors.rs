@@ -1,0 +1,233 @@
+//! PCI rows from `EVGATuringGPUControllerDetect.cpp`.
+//!
+//! The detector registers a row only when the GPU `I2C` port is 1.
+//! The address is the `SMBus` target.
+
+/// One EVGA Turing GPU PCI row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Detector {
+    /// Product name from the detector registration.
+    pub name: &'static str,
+    /// PCI vendor.
+    pub vendor: u16,
+    /// PCI device.
+    pub device: u16,
+    /// PCI subsystem vendor.
+    pub subsystem_vendor: u16,
+    /// PCI subsystem device.
+    pub subsystem_device: u16,
+    /// `SMBus` address passed to the detector.
+    pub address: u8,
+}
+
+/// Shipped detector rows, in native registration order.
+pub static DETECTORS: &[Detector] = &[
+    Detector {
+        name: "EVGA GeForce RTX 2070 XC Black",
+        vendor: 0x10DE,
+        device: 0x1F02,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2071,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 XC Gaming",
+        vendor: 0x10DE,
+        device: 0x1F07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2172,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 XC OC",
+        vendor: 0x10DE,
+        device: 0x1F07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2173,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 FTW3 Ultra OC",
+        vendor: 0x10DE,
+        device: 0x1F07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2277,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 SUPER XC Gaming",
+        vendor: 0x10DE,
+        device: 0x1E84,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3172,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 SUPER XC Ultra",
+        vendor: 0x10DE,
+        device: 0x1E84,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3173,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 SUPER XC Ultra+",
+        vendor: 0x10DE,
+        device: 0x1E84,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3175,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 SUPER FTW3 Ultra",
+        vendor: 0x10DE,
+        device: 0x1E84,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3277,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2070 SUPER FTW3 Ultra+",
+        vendor: 0x10DE,
+        device: 0x1E84,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3377,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Black",
+        vendor: 0x10DE,
+        device: 0x1E82,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2081,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 XC Black",
+        vendor: 0x10DE,
+        device: 0x1E87,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2082,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 XC Gaming",
+        vendor: 0x10DE,
+        device: 0x1E87,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2182,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 XC Ultra Gaming",
+        vendor: 0x10DE,
+        device: 0x1E87,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2183,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 XC Hybrid Gaming",
+        vendor: 0x10DE,
+        device: 0x1E87,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2184,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 SUPER XC Gaming",
+        vendor: 0x10DE,
+        device: 0x1E81,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3182,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 SUPER XC Ultra",
+        vendor: 0x10DE,
+        device: 0x1E81,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3183,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 SUPER XC Hybrid Gaming",
+        vendor: 0x10DE,
+        device: 0x1E81,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3188,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 SUPER FTW3 Ultra",
+        vendor: 0x10DE,
+        device: 0x1E81,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3287,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 SUPER FTW3 Hybrid OC",
+        vendor: 0x10DE,
+        device: 0x1E81,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3288,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 SUPER FTW3 Ultra Hydro Copper",
+        vendor: 0x10DE,
+        device: 0x1E81,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x3289,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Ti Black",
+        vendor: 0x10DE,
+        device: 0x1E04,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2281,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Ti XC Ultra",
+        vendor: 0x10DE,
+        device: 0x1E07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2383,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Ti XC HYBRID GAMING",
+        vendor: 0x10DE,
+        device: 0x1E07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2384,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Ti XC HYDRO COPPER",
+        vendor: 0x10DE,
+        device: 0x1E04,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2389,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Ti FTW3 Ultra",
+        vendor: 0x10DE,
+        device: 0x1E07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2487,
+        address: 0x49,
+    },
+    Detector {
+        name: "EVGA GeForce RTX 2080 Ti FTW3 Ultra Hydro Copper",
+        vendor: 0x10DE,
+        device: 0x1E07,
+        subsystem_vendor: 0x3842,
+        subsystem_device: 0x2489,
+        address: 0x49,
+    },
+];

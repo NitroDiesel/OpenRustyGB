@@ -1,8 +1,8 @@
 # OpenRGB port grounding
 
-Parity target: upstream commit `8121ee29f46d58f90a56348eb5bf7a64f52f923b`.
+Parity target: upstream commit `68d357ca6d6ba8c088170236ca9dfc53f3c5a045`.
 
-This checkout contains 2,347 tracked files, 2,102 C/C++ files, roughly 469,000 native-code lines, 197 controller-family directories, and 224 detector-named C++ source files including platform variants. A full Rust port must preserve observable boundaries rather than mechanically reproduce the class hierarchy.
+The December reference contains 2,424 files, 2,179 native sources and headers, 205 controller-family directories, and 249 detector-named C++ source files including platform variants. A full Rust port must preserve observable boundaries rather than mechanically reproduce the class hierarchy.
 
 ## Runtime model
 
@@ -80,9 +80,58 @@ Safety and protocol constraints:
 - Current SignalRGB source for exact PID `0x0B97` uses two 65-byte HID output writes: zero-padded primer `44 01 01`, then zero-padded RGB `44 02 00 00 RR GG BB`.
 - Expose one scroll-wheel LED and direct color only.
 - The RGB driver must not implement or call the separate `32 01 01` DPI command, firmware, reset, save, profile, polling-rate, lift-off-distance, or unknown reports.
-- No automatic write on discovery and no keepalive initially.
+- No automatic writes on discovery or background keepalive. A preview requires an explicit user action.
 - One serialized writer; propagate short writes and transport errors; cancel and join it before dropping the HID handle.
 - Live support requires exact-device verification of lighting, pointer movement, buttons, wheel, DPI, polling, reconnect, and teardown behavior.
+
+### Windows check on 2026-12-26
+
+Two no-argument launches found the same exact endpoint and exited 0. One
+explicitly authorized cyan request (RGB `00FFFF`) completed both output writes.
+The owner saw **no visible change**. A read-only probe still found the same
+endpoint afterwards. The one-shot test failed visually.
+
+The owner then set cyan in HyperX NGENUITY 3.3.1 and confirmed that the same
+physical wheel turned cyan. The matching NGENUITY preset contains RGB
+`0, 255, 255` and global brightness 100. These are application settings.
+They establish a working visual comparison but do not reveal the USB framing,
+sequence or timing.
+
+Windows PnP listed only `FF90:FF00` on interface 2. The SignalRGB source linked
+below maps wired PID `0B97` to `FF00:0001` on that interface, lists `FF90:FF00`
+for the Mini, and calls its color routine during rendering. Its two command
+prefixes match this driver. The NGENUITY hub log confirms that it opened
+the same interface 2 as OpenRustyGB.
+
+### Direct color comparison and physical verification
+
+Windows HID capabilities for the exact vendor collection show 64 bytes for
+output, including report ID `44` and 63 data bytes. The Windows native hidapi
+backend already copied only the first 64 bytes of the old 65-byte buffer.
+The driver now sends exactly 64 and rejects any other completion length.
+
+Static inspection of NGENUITY 3.3.1's Windows hub showed the direct frame
+builder at RVA `3A58C0` constructs `44 01 <page count>`, followed by
+`44 02 <page> 00` and RGB triples. The first triple starts at byte 4.
+The bundled macOS build maps the wheel to the first LED and its light engine
+has a 42 ms loop. While cyan was visible on Windows, hub process counters
+increased by about 50 writes per second at 64 bytes per write. This evidence
+does not identify the contents of individual live USB transfers.
+
+With NGENUITY and both services closed, the owner authorized a three-second
+solid magenta (`FF00FF`) preview and requested two more runs. Each CLI run
+sent 74 complete frames and the following probe found the same endpoint.
+On the third run the owner confirmed steady magenta for about three seconds
+followed by a return to the previous lighting. OpenRustyGB stopped sending
+frames without issuing a restore command. This verifies the bounded preview
+on this mouse. A single frame is insufficient for a visibly steady result
+in the tests so far. No profile, DPI, firmware or reset operation was used.
+Pointer, buttons, wheel input, DPI, polling and reconnect remain unverified.
+
+All physical OpenRustyGB lighting tests above used the CLI. The development
+team checked desktop startup and shutdown, then exercised the preview control
+with a simulated callback. The owner did not operate the desktop app. No
+physical write was made through the GUI.
 
 Primary external evidence:
 
