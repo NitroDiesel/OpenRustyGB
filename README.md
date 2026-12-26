@@ -4,6 +4,10 @@ OpenRustyGB is an experimental Rust reimplementation of [OpenRGB](https://github
 for Windows, Linux and macOS. It includes a native egui desktop, CLI, local SDK
 server and offline WebAssembly lighting effects.
 
+Application code, device drivers and build tooling are Rust. The project
+includes no C or C++ implementation. The desktop uses each system's graphics,
+input and runtime libraries. See [how the Rust checks work](docs/migration/rust-only-contract.md).
+
 The December 2026 inventory maps 205 controller families to Rust packages.
 Most drivers still need physical testing. The desktop currently offers lighting
 previews for the wired HyperX Pulsefire Haste 2. Other drivers have varying CLI

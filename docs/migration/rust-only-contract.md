@@ -22,14 +22,27 @@ behavior rather than convert it, so contraction happens only after verification.
 
 `cargo xtask inventory --require-parity` rejects an incomplete controller-family
 port. `cargo xtask source-audit --require-rust-only` rejects native source,
-headers, Qt resources, and native build descriptions. The release workflow must
-also audit `cargo tree` and packaged binaries for native C/C++ build or linkage
-before the first parity tag.
+headers, Qt resources, native build descriptions and prebuilt native libraries.
 
-On 2026-12-26 the strict source audit and local Windows workspace checks
-passed. The source scan does not inspect compiled dependencies. The USB backend now uses
-`nusb` and the lockfile no longer contains `rusb` or `libusb1-sys`. On Windows
-the HID backend uses `windows-native`. The macOS target uses the [Rust hidra fork](../../vendor/hidra/OPENRUSTYGB.md).
+`cargo xtask dependency-audit` reads locked Cargo metadata for each supported
+desktop target and the separate Wasm sample. It checks build scripts and
+native link declarations against [reviewed crate versions](../../xtask/src/reviewed-build-scripts.txt).
+Review the source and active features before adding or changing an entry.
+The Rust `cc` helper appears in the Linux build graph because
+`wayland-backend` depends on it unconditionally. The audit rejects the
+`log` feature that compiles C helpers and any other dependency using `cc`.
+Cargo's lockfile also includes inactive dependencies for other platforms.
+
+`cargo xtask portable` checks library directives from the Cargo build and
+the packaged executable's direct and delay-loaded imports. The `--exe`
+option and `verify-portable` only have the executable for these checks.
+System libraries and toolchain runtimes such as Windows HID, VCRUNTIME,
+glibc and Apple frameworks remain necessary. A Rust application can call
+those APIs without shipping their implementations. These checks cannot
+identify every statically linked object or library opened at runtime.
+
+USB uses `nusb`. Windows and Linux use the [Rust HID backends](../../vendor/hidapi/OPENRUSTYGB.md).
+macOS uses the [Rust hidra fork](../../vendor/hidra/OPENRUSTYGB.md).
 Keep the dependency gate open until native tests verify exclusive open, interrupt input, control reports, descriptors,
 interface matching, and teardown on immediate close or disconnect. Release
 binaries, other platforms and feature parity still need independent verification.

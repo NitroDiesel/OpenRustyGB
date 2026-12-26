@@ -44,7 +44,35 @@ pub fn build(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
         "openrustygb",
         "--message-format=json-render-diagnostics",
     ]))?;
+    check_build_links(&messages)?;
     built_executable(&messages).ok_or_else(|| "cargo build did not report openrustygb".into())
+}
+
+// A static archive can disappear into the executable and never appear in its
+// import table. Check the library directives emitted by Cargo build scripts too.
+pub(super) fn check_build_links(messages: &str) -> Result<(), Box<dyn Error>> {
+    for line in messages.lines() {
+        let message: serde_json::Value = serde_json::from_str(line)?;
+        if message["reason"] != "build-script-executed" {
+            continue;
+        }
+        let libraries = message["linked_libs"]
+            .as_array()
+            .ok_or("missing build script library list")?;
+        for library in libraries {
+            if !matches!(
+                library.as_str(),
+                Some("dl" | "dylib=objc" | "framework=IOKit")
+            ) {
+                return Err(format!(
+                    "unreviewed build script link from {}: {library}",
+                    message["package_id"]
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn built_executable(messages: &str) -> Option<PathBuf> {

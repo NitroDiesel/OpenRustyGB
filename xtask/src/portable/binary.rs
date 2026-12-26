@@ -21,6 +21,28 @@ pub struct BinaryInfo {
     pub minimum_os: String,
 }
 
+impl BinaryInfo {
+    /// Check direct and delay-loaded imports. Runtime symbol lookups aren't
+    /// recorded in these tables.
+    pub fn check_imports(&self) -> Result<(), Box<dyn Error>> {
+        for library in self.imports.iter().chain(&self.delay_imports) {
+            let allowed = match self.platform {
+                Platform::Windows => include_str!("windows-imports.txt")
+                    .lines()
+                    .any(|s| s.eq_ignore_ascii_case(library)),
+                Platform::Linux => include_str!("linux-imports.txt")
+                    .lines()
+                    .any(|s| s == library),
+                Platform::MacArm | Platform::MacIntel => is_system_library(library),
+            };
+            if !allowed {
+                return Err(format!("unreviewed native library import: {library}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn inspect(bytes: &[u8]) -> Result<BinaryInfo, Box<dyn Error>> {
     match FileKind::parse(bytes) {
         Ok(FileKind::Pe64) => inspect_pe(bytes),

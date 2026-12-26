@@ -10,7 +10,7 @@ The checked inventory maps 205 families and 249 detector files to a workspace wi
 - 81 retained families have changed files. Two GPU tables were refreshed. The other 79 still need a complete review, including the partial LampArray change. 114 retained directories have no direct path changes. Changes in shared code can affect them too.
 - Gainward and PNY moved under Palit upstream. Keep the separate Rust drivers until detector routing and packet differences are reconciled.
 - Only the wired Haste 2 has a user-confirmed three-second CLI preview. Verify matching, writes, recovery and teardown on each device before declaring support.
-- Native Linux and macOS execution, full SDK and profile compatibility, native plugin alternatives, broader desktop device editing, OS integration and installers remain open.
+- Linux and macOS hardware validation, full SDK and profile compatibility, native plugin alternatives, broader desktop device editing, OS integration and installers remain open. [Native CI](../platforms.md#verification) covers offline desktop startup on Linux and macOS.
 
 ## Controller change queue
 

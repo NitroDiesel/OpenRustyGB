@@ -50,8 +50,10 @@ against the pin before extending the inventory.
 - [x] The strict inventory counts 205/205 families, 249 detector sources and
   208 Rust driver packages. No native family directories or detector sources
   remain. Keep `Controllers/.gitkeep` so fresh checkouts retain the directory.
-- [x] The Rust-only source audit counts zero native sources, headers or native
-  build descriptions. It excludes prebuilt libraries and Cargo dependencies.
+- [x] The source audit found zero native sources, headers, native build
+  descriptions or prebuilt native binaries. The separate dependency audit
+  checks resolved build scripts and link declarations on all four targets
+  and the Wasm sample. See the [Rust checks](migration/rust-only-contract.md).
 - [x] Formatting, strict workspace Clippy, workspace tests and
   `git diff --check` passed on Windows. CI now requires both strict xtask gates.
 - [x] Two no-argument launches exited 0 with identical Haste 2 probe output.
@@ -63,14 +65,14 @@ against the pin before extending the inventory.
   lockfile no longer contains `rusb` or `libusb1-sys`.
 - [x] Verified color profiles across CLI processes and SDK v6 discovery,
   fragmented and pipelined requests and invalid-ID recovery over loopback.
-- [x] Windows-hosted checks cover Linux x64 and macOS arm64 and x64. See
-  [native and cross-platform checks](platforms.md) for the remaining runtime gates.
+- [x] CI runs native builds and tests on Windows x64, Linux x64, macOS arm64
+  and macOS x64. See [platform checks](platforms.md) for the runtime tests.
 - [x] The owner saw the wired Haste 2 wheel hold magenta for the three-second
   CLI preview and then revert. The earlier one-shot cyan test showed no
   visible change. No other hardware was tested.
   See [the hardware record](architecture/grounding.md#windows-check-on-2026-12-26).
 - [ ] Mouse input, DPI, polling, reconnect and full teardown checks remain open.
-- [ ] Native Linux and macOS runs, full product behavior, release dependency
+- [ ] Linux and macOS device checks, full product behavior, release dependency
   and binary audits, and installation tests remain open.
 
 ## Current limitations and next checks
@@ -192,6 +194,7 @@ cargo test --workspace --quiet
 cargo xtask inventory
 cargo xtask source-audit
 cargo xtask source-audit --require-rust-only
+cargo xtask dependency-audit
 git diff --check
 ```
 

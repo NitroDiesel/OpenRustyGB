@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod dependency_audit;
 mod portable;
+mod source_audit;
 
 use std::env;
 use std::error::Error;
@@ -509,18 +511,19 @@ fn run() -> Result<(), Box<dyn Error>> {
         [command] if command == "inventory" => inventory(false),
         [command, flag] if command == "inventory" && flag == "--require-parity" => inventory(true),
         [command, path] if command == "compare-reference" => compare_reference(Path::new(path)),
-        [command] if command == "source-audit" => source_audit(false),
+        [command] if command == "dependency-audit" => dependency_audit::run(repository_root()?),
+        [command] if command == "source-audit" => source_audit::run(repository_root()?, false),
         [command, flag]
             if command == "source-audit" && flag == "--require-rust-only" =>
         {
-            source_audit(true)
+            source_audit::run(repository_root()?, true)
         }
         [command, options @ ..] if command == "portable" => {
             portable::package(repository_root()?, options)
         }
         [command, options @ ..] if command == "verify-portable" => portable::verify(options),
         _ => Err(format!(
-            "usage: cargo xtask inventory [--require-parity]\n       cargo xtask compare-reference <OpenRGB-directory>\n       cargo xtask source-audit [--require-rust-only]\n       {}",
+            "usage: cargo xtask inventory [--require-parity]\n       cargo xtask compare-reference <OpenRGB-directory>\n       cargo xtask source-audit [--require-rust-only]\n       cargo xtask dependency-audit\n       {}",
             portable::USAGE
         )
         .into()),
@@ -711,92 +714,6 @@ fn rust_driver_packages(root: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     Ok(packages)
 }
 
-fn source_audit(require_rust_only: bool) -> Result<(), Box<dyn Error>> {
-    let root = repository_root()?;
-    let mut native_sources = Vec::new();
-    let mut native_build_files = Vec::new();
-    visit_files(root, &mut |path| {
-        if is_native_source(path) {
-            native_sources.push(path.to_path_buf());
-        }
-        if is_native_build_file(path) {
-            native_build_files.push(path.to_path_buf());
-        }
-    })?;
-    native_sources.sort();
-    native_build_files.sort();
-
-    println!(
-        "C/C++/Objective-C source and header files: {}",
-        native_sources.len()
-    );
-    println!(
-        "Native or Qt build-description files: {}",
-        native_build_files.len()
-    );
-    if native_sources.is_empty() && native_build_files.is_empty() {
-        println!("Rust-only source-tree gate: PASS");
-        return Ok(());
-    }
-
-    println!("Rust-only source-tree gate: BLOCKED");
-    if require_rust_only {
-        let examples = native_sources
-            .iter()
-            .chain(&native_build_files)
-            .take(10)
-            .map(|path| {
-                path.strip_prefix(root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "native source remains; release is forbidden. First remaining paths: {examples}"
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn is_native_source(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "c" | "cc"
-                    | "cpp"
-                    | "cxx"
-                    | "h"
-                    | "hh"
-                    | "hpp"
-                    | "hxx"
-                    | "ipp"
-                    | "inl"
-                    | "m"
-                    | "mm"
-            )
-        })
-}
-
-fn is_native_build_file(path: &Path) -> bool {
-    let file_name = path.file_name().and_then(|name| name.to_str());
-    if file_name.is_some_and(|name| name.eq_ignore_ascii_case("CMakeLists.txt")) {
-        return true;
-    }
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "cmake" | "pro" | "pri" | "qbs" | "qrc" | "ui"
-            )
-        })
-}
-
 fn visit_files(root: &Path, visitor: &mut dyn FnMut(&Path)) -> Result<(), Box<dyn Error>> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -811,40 +728,4 @@ fn visit_files(root: &Path, visitor: &mut dyn FnMut(&Path)) -> Result<(), Box<dy
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_source_classifier_covers_c_cpp_headers_and_objective_c() {
-        for path in [
-            "driver.c",
-            "driver.cpp",
-            "driver.hpp",
-            "driver.inl",
-            "platform.m",
-            "platform.mm",
-        ] {
-            assert!(is_native_source(Path::new(path)), "missed {path}");
-        }
-        assert!(!is_native_source(Path::new("driver.rs")));
-        assert!(!is_native_source(Path::new("README.md")));
-    }
-
-    #[test]
-    fn native_build_classifier_covers_cmake_and_qt() {
-        for path in [
-            "CMakeLists.txt",
-            "package.cmake",
-            "OpenRGB.pro",
-            "shared.pri",
-            "resources.qrc",
-            "dialog.ui",
-        ] {
-            assert!(is_native_build_file(Path::new(path)), "missed {path}");
-        }
-        assert!(!is_native_build_file(Path::new("Cargo.toml")));
-    }
 }

@@ -591,6 +591,36 @@ fn only_x64_programs_are_accepted() {
 }
 
 #[test]
+fn build_script_link_checks_cover_static_archives() {
+    use super::provenance::check_build_links;
+    check_build_links(
+        r#"{"reason":"build-script-executed","linked_libs":["framework=IOKit","dylib=objc"]}"#,
+    )
+    .unwrap();
+    assert!(
+        check_build_links(r#"{"reason":"build-script-executed","linked_libs":["static=hidapi"]}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn unknown_library_imports_block_portable_packages() {
+    let mut pe = binary::inspect(&fake_pe()).unwrap();
+    pe.check_imports().unwrap();
+    pe.delay_imports.push("hidapi.dll".into());
+    assert!(
+        pe.check_imports()
+            .unwrap_err()
+            .to_string()
+            .contains("hidapi.dll")
+    );
+    let mut elf = binary::inspect(&fake_elf()).unwrap();
+    elf.check_imports().unwrap();
+    elf.imports.push("libstdc++.so.6".into());
+    assert!(elf.check_imports().is_err());
+}
+
+#[test]
 #[cfg(any(
     target_os = "macos",
     all(

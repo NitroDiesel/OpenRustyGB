@@ -9,11 +9,8 @@ repository.workspace = true
 [dependencies]
 openrustygb-driver-api = { path = "../openrustygb-driver-api" }
 
-[target.'cfg(target_os = "windows")'.dependencies]
-hidapi = { version = "2.6.6", default-features = false, features = ["windows-native"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-hidapi = { version = "2.6.6", default-features = false, features = ["linux-native-basic-udev"] }
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+hidapi = { path = "../../vendor/hidapi" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 hidra = { path = "../../vendor/hidra", default-features = false }

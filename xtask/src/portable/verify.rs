@@ -222,6 +222,7 @@ fn check_executable(
     if binary.platform != name.platform {
         return Err("the executable is for another platform".into());
     }
+    binary.check_imports()?;
     if !same_names(binary.platform, &listed.imported_dlls, &binary.imports)
         || !same_names(
             binary.platform,
