@@ -253,11 +253,39 @@ pub fn check_desktop() -> Result<(), eframe::Error> {
     run_window(ShellView::new(model, None, None, Some(offline)), None, true)
 }
 
+// winit expects these dynamically loaded libraries to be present. Use its
+// fallible loaders first so missing desktop packages don't panic on startup.
+#[cfg(target_os = "linux")]
+fn check_keyboard_libraries() -> Result<(), eframe::Error> {
+    let missing = |message: &'static str| eframe::Error::AppCreation(message.into());
+    if xkbcommon_dl::xkbcommon_option().is_none()
+        || xkbcommon_dl::xkbcommon_compose_option().is_none()
+    {
+        return Err(missing(
+            "Install the libxkbcommon runtime (Debian/Ubuntu: libxkbcommon0).",
+        ));
+    }
+    let wayland = std::env::var("WAYLAND_DISPLAY")
+        .or_else(|_| std::env::var("WAYLAND_SOCKET"))
+        .is_ok_and(|v| !v.is_empty());
+    if !wayland
+        && std::env::var("DISPLAY").is_ok_and(|v| !v.is_empty())
+        && xkbcommon_dl::x11::xkbcommon_x11_option().is_none()
+    {
+        return Err(missing(
+            "X11 needs libxkbcommon-x11 (Debian/Ubuntu: libxkbcommon-x11-0).",
+        ));
+    }
+    Ok(())
+}
+
 fn run_window(
     mut view: ShellView,
     directory: Option<PathBuf>,
     smoke_test: bool,
 ) -> Result<(), eframe::Error> {
+    #[cfg(target_os = "linux")]
+    check_keyboard_libraries()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 670.0])

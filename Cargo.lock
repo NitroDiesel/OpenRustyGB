@@ -3129,6 +3129,7 @@ dependencies = [
 name = "openrustygb-driver-gaizonggai-keyboard"
 version = "0.0.1"
 dependencies = [
+ "libm",
  "openrustygb-domain",
  "openrustygb-driver-api",
 ]
@@ -4247,6 +4248,7 @@ dependencies = [
  "openrustygb-domain",
  "openrustygb-protocol",
  "sha2",
+ "xkbcommon-dl",
 ]
 
 [[package]]

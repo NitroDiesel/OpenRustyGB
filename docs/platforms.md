@@ -24,6 +24,10 @@ Keep its checksum next to the ZIP. See [verification details](../packaging/windo
 
 ## Linux
 
+The desktop loads libxkbcommon at runtime. X11 also needs libxkbcommon-x11.
+On Debian and Ubuntu, install `libxkbcommon0`, `libxkbcommon-x11-0` and a
+working OpenGL driver. The CLI and SDK server work without a display.
+
 The HID backend uses hidraw. Listing a device can succeed without permission
 to open it. Check the node's permissions and the USB interface number before
 granting access. For the wired Haste 2 only, the repository includes an

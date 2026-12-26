@@ -20,7 +20,9 @@ How to run
     Run: chmod +x openrustygb openrustygb-gui.sh
 
 The program uses the C library and desktop libraries of the computer it runs
-on. It may not start on a distribution older than the one it was built on.
+on. The GUI needs libxkbcommon and OpenGL. X11 also needs libxkbcommon-x11
+(libxkbcommon-x11-0 on Debian and Ubuntu). It may not start on a distribution
+older than the one it was built on.
 
 Do not redistribute this package. It has not had a dependency license or binary
 linkage audit, and it does not include third-party license texts or

@@ -25,7 +25,9 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
@@ -37,7 +39,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --all-targets --locked
+        run: cargo test --workspace --all-targets --locked --no-fail-fast
 
       - name: Audit pinned driver inventory
         run: cargo xtask inventory --require-parity
@@ -63,6 +65,12 @@ jobs:
           & $exe save-color-profile Desk 123ABC
           if ($LASTEXITCODE -ne 0) { throw 'Profile save failed' }
           if ((& $exe show-color-profile Desk) -ne '#123ABC') { throw 'Profile read failed' }
+
+      - name: Install Linux desktop runtime for the virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libxkbcommon-x11-0 libgl1-mesa-dri
 
       - name: Check extracted Unix packages and render the offline editor
         if: runner.os != 'Windows'

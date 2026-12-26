@@ -794,7 +794,7 @@ struct Shape {
 }
 
 fn shape_of(temp: u8) -> Shape {
-    let pi = (-1.0_f32).acos();
+    let pi = std::f32::consts::PI;
     match temp >> 5 {
         0x01 => Shape {
             led_distance: 3.0,
@@ -857,7 +857,14 @@ fn map_coord(
     scale: u8,
     negate: bool,
 ) -> Result<i16, LayoutError> {
-    let trig = if negate { angle.sin() } else { angle.cos() };
+    // A one-ULP difference in platform sinf changes the row at a half-cell
+    // boundary. Use the same Rust trig implementation for both board and LED
+    // positions, retaining the original f32 operation and truncation order.
+    let trig = if negate {
+        libm::sinf(angle)
+    } else {
+        libm::cosf(angle)
+    };
     let mut value = (origin + trig * led_distance) * f32::from(scale) * 0.01 + 0.5;
     if negate {
         value /= -1.0;
@@ -905,9 +912,9 @@ fn walk_board(
         return Ok(());
     }
     let shape = shape_of(temp);
-    let pi = (-1.0_f32).acos();
-    let new_x = pose.x + pose.angle.cos() * (pose.distance + shape.board_distance);
-    let new_y = pose.y + pose.angle.sin() * (pose.distance + shape.board_distance);
+    let pi = std::f32::consts::PI;
+    let new_x = pose.x + libm::cosf(pose.angle) * (pose.distance + shape.board_distance);
+    let new_y = pose.y + libm::sinf(pose.angle) * (pose.distance + shape.board_distance);
     let mut new_angle = if pose.angle > pi {
         pose.angle - pi
     } else {
@@ -963,7 +970,7 @@ pub fn light_board_map(flash: &[u8; DATA_FLASH_LEN]) -> Result<LightBoardMap, La
     let mut cells = vec![None; LIGHT_BOARD_MAP_LEN];
     let mut led_len = 0_u16;
     let mut offset = 0_u8;
-    let pi = (-1.0_f32).acos();
+    let pi = std::f32::consts::PI;
     let turns = (21_i32 - i32::from(flash[121])) % 12;
     let angle = match i8::try_from(turns) {
         Ok(turns) => f32::from(turns) * pi / 6.0,

@@ -16,5 +16,8 @@ openrustygb-protocol = { path = "../openrustygb-protocol" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 sha2 = "0.11"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+xkbcommon-dl = { version = "0.4", features = ["x11"] }
+
 [lints]
 workspace = true
