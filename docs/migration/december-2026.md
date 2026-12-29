@@ -75,7 +75,7 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | HIDLampArrayController | 3 | [hid-lamp-array](../../crates/drivers/hid-lamp-array) | Klipsch exclusion added. Review other generic routing and reports. |
 | HYTEMousematController | 2 | [hyte-mousemat](../../crates/drivers/hyte-mousemat) | Review pending |
 | HYTENexusController | 2 | [hyte-nexus](../../crates/drivers/hyte-nexus) | Review pending |
-| HoltekController | 8 | [holtek](../../crates/drivers/holtek) | Review pending |
+| HoltekController | 8 | [holtek](../../crates/drivers/holtek) | A1FA platform selectors checked. Linux access without a hidraw node and device behavior remain open. |
 | HyperXMicrophoneV2Controller | 1 | [hyperx-microphone-v2](../../crates/drivers/hyperx-microphone-v2) | Review pending |
 | JGINYUEInternalUSBV2Controller | 1 | [jginyue-internal-usb-v2](../../crates/drivers/jginyue-internal-usb-v2) | Review pending |
 | KingstonFuryDRAMController | 1 | [kingston-fury-dram](../../crates/drivers/kingston-fury-dram) | Review pending |

@@ -25,6 +25,7 @@ impl BinaryInfo {
     /// Check direct and delay-loaded imports. Runtime symbol lookups aren't
     /// recorded in these tables.
     pub fn check_imports(&self) -> Result<(), Box<dyn Error>> {
+        let mut unknown = Vec::new();
         for library in self.imports.iter().chain(&self.delay_imports) {
             let allowed = match self.platform {
                 Platform::Windows => include_str!("windows-imports.txt")
@@ -36,10 +37,14 @@ impl BinaryInfo {
                 Platform::MacArm | Platform::MacIntel => is_system_library(library),
             };
             if !allowed {
-                return Err(format!("unreviewed native library import: {library}").into());
+                unknown.push(library.as_str());
             }
         }
-        Ok(())
+        if unknown.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unreviewed native library imports: {}", unknown.join(", ")).into())
+        }
     }
 }
 

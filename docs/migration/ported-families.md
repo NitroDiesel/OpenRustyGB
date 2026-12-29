@@ -2476,7 +2476,7 @@ Physical Nollie hardware was not present for this contraction; no HID device was
 
 ## HoltekController
 
-- Devices: Holtek mouse `04D9:A070` interface 1 usage `FF00:0002`, and mousemat `04D9:A1FA` interface 2 usage `FF00:FF00`.
+- Devices: Holtek mouse `04D9:A070` interface 1 usage `FF00:0002`, and mousemat `04D9:A1FA` interface 2. Windows also requires mousemat usage `FF00:FF00`. Linux and macOS match interface 2 even when usage fields are unavailable. Linux may lack a hidraw node for this interface, so a selector match alone does not establish access.
 - Behavior: A070 color and mode feature reports, and the A1FA 9-byte mode report. Upstream marks both `@save :x:`. The A070 mode packet still carries the native save byte `0x01` because that is the mode command, not a separate flash command.
 - Safety: `probe-holtek` is enumeration only. Writes require `--confirm-reversible-write`.
 - Verification: 9/9 driver tests, strict Clippy, and the app guard test. No HID device was opened.

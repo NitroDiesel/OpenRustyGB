@@ -19,11 +19,10 @@ How to run
   - If the files are not executable, your archive tool dropped the permission.
     Run: chmod +x openrustygb openrustygb-gui.sh
 
-The program uses the C library and desktop libraries of the computer it runs
-on. The GUI needs libxkbcommon and a Vulkan or OpenGL ES driver.
-X11 also needs libxkbcommon-x11
-(libxkbcommon-x11-0 on Debian and Ubuntu). It may not start on a distribution
-older than the one it was built on.
+The program uses the system C library, XCB, xkbcommon and xkbcommon-x11.
+On Debian and Ubuntu the desktop runtime packages are libxcb1, libxkbcommon0
+and libxkbcommon-x11-0. The GUI also needs a Vulkan or OpenGL ES driver.
+The program may not start on a distribution older than the build host.
 
 Do not redistribute this package. It has not had a dependency license or binary
 linkage audit, and it does not include third-party license texts or

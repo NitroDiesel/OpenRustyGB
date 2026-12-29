@@ -258,16 +258,13 @@ pub(crate) enum WindowMode {
     OfflinePreview(Lighting),
 }
 
-fn platform() -> io::Result<Rc<dyn Platform>> {
+#[cfg(not(target_os = "macos"))]
+fn try_platform() -> io::Result<Rc<dyn Platform>> {
     #[cfg(windows)]
     {
         gpui_platform_windows::WindowsPlatform::new(false)
             .map(|p| Rc::new(p) as Rc<dyn Platform>)
             .map_err(|e| io::Error::other(e.to_string()))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Ok(Rc::new(gpui_platform_macos::MacPlatform::new(false)))
     }
     #[cfg(target_os = "linux")]
     {
@@ -281,6 +278,15 @@ fn platform() -> io::Result<Rc<dyn Platform>> {
     }
 }
 
+fn window_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(1140.), px(740.)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(840.), px(560.))),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn run_window(
     model: ShellModel,
     directory: Option<PathBuf>,
@@ -291,20 +297,18 @@ pub(crate) fn run_window(
 ) -> io::Result<()> {
     let failure = Rc::new(RefCell::new(None));
     let startup_error = failure.clone();
-    Application::with_platform(platform()?).run(move |cx| {
+    #[cfg(target_os = "macos")]
+    let platform: Rc<dyn Platform> = Rc::new(gpui_platform_macos::MacPlatform::new(false));
+    #[cfg(not(target_os = "macos"))]
+    let platform = try_platform()?;
+    Application::with_platform(platform).run(move |cx| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1140.), px(740.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(840.), px(560.))),
-            ..Default::default()
-        };
-        let opened = cx.open_window(options, move |window, cx| {
+        let opened = cx.open_window(window_options(cx), move |window, cx| {
             let simulated = matches!(mode, WindowMode::OfflinePreview(_));
             let initial = match mode {
                 WindowMode::OfflinePreview(lighting) => lighting,

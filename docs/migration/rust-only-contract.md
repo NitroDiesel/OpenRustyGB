@@ -50,6 +50,14 @@ glibc and Apple frameworks remain necessary. A Rust application can call
 those APIs without shipping their implementations. These checks cannot
 identify every statically linked object or library opened at runtime.
 
+The [Windows import list](../../xtask/src/portable/windows-imports.txt)
+includes GPUI's Direct3D, DirectComposition, DirectWrite, Windows Runtime
+and desktop APIs. The destination list uses the Windows ICU forwarder for
+`u_strlen`. The [Linux import list](../../xtask/src/portable/linux-imports.txt)
+includes XCB, xkbcommon and xkbcommon-x11 for the desktop backends.
+The verifier checks exact library names and reports all unknown imports
+in one failure. The package does not include copies of these libraries.
+
 USB uses `nusb`. Windows and Linux use the [Rust HID backends](../../vendor/hidapi/OPENRUSTYGB.md).
 macOS uses the [Rust hidra fork](../../vendor/hidra/OPENRUSTYGB.md).
 Keep the dependency gate open until native tests verify exclusive open, interrupt input, control reports, descriptors,

@@ -44,13 +44,26 @@ pub const A070_MATCH: HidDeviceMatch = HidDeviceMatch {
     usage: Some(2),
 };
 
-/// `REGISTER_HID_DETECTOR_IPU` interface `2`, usage page `0xFF00`, usage `0xFF00`.
-pub const A1FA_MATCH: HidDeviceMatch = HidDeviceMatch {
+// The wrapped Linux and macOS detector matches the lighting interface alone.
+// Its usage fields can be absent, especially on interfaces without endpoints.
+const A1FA_INTERFACE: HidDeviceMatch = HidDeviceMatch {
     vendor_id: HOLTEK_VID,
     product_id: A1FA_PID,
     interface_number: Some(2),
+    usage_page: None,
+    usage: None,
+};
+const A1FA_WINDOWS: HidDeviceMatch = HidDeviceMatch {
     usage_page: Some(0xFF00),
     usage: Some(0xFF00),
+    ..A1FA_INTERFACE
+};
+
+/// Match the platform's A1FA collection while preserving the Windows usage checks.
+pub const A1FA_MATCH: HidDeviceMatch = if cfg!(windows) {
+    A1FA_WINDOWS
+} else {
+    A1FA_INTERFACE
 };
 
 pub const MATCHES: [HidDeviceMatch; 2] = [A070_MATCH, A1FA_MATCH];
@@ -556,9 +569,26 @@ mod tests {
         assert_eq!(Model::Mousemat.matcher(), A1FA_MATCH);
         assert_eq!(match_model(&endpoint(A070_PID, 2, 0xFF00, 2)), None);
         assert_eq!(match_model(&endpoint(A070_PID, 1, 0xFF00, 1)), None);
-        assert_eq!(match_model(&endpoint(A1FA_PID, 2, 0xFF00, 2)), None);
         assert_eq!(match_model(&endpoint(A1FA_PID, 1, 0xFF00, 0xFF00)), None);
         assert_eq!(match_model(&endpoint(0xA071, 1, 0xFF00, 2)), None);
+    }
+
+    #[test]
+    fn mousemat_usage_is_required_only_on_windows() {
+        for mat in [
+            endpoint(A1FA_PID, 2, 0, 0),
+            endpoint(A1FA_PID, 2, 0xFF00, 2),
+        ] {
+            assert!(A1FA_INTERFACE.matches(&mat));
+            assert!(!A1FA_WINDOWS.matches(&mat));
+            assert_eq!(
+                match_model(&mat),
+                (!cfg!(windows)).then_some(Model::Mousemat)
+            );
+        }
+        let wrong_interface = endpoint(A1FA_PID, 1, 0, 0);
+        assert!(!A1FA_INTERFACE.matches(&wrong_interface));
+        assert!(!A1FA_WINDOWS.matches(&wrong_interface));
     }
 
     #[test]
