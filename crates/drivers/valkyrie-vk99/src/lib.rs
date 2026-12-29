@@ -534,8 +534,12 @@ impl DirectColorTransaction {
         reports[0][9] = 0x08;
 
         let mut frame = vec![0; model.led_count() * 4];
-        for ((slot, color), key_code) in
-            frame.chunks_exact_mut(4).zip(colors).zip(model.key_codes())
+        for ((slot, color), key_code) in frame
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(colors)
+            .zip(model.key_codes())
         {
             slot.copy_from_slice(&[*key_code, color.r, color.g, color.b]);
         }

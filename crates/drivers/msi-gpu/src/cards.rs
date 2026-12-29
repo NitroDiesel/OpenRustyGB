@@ -3,7 +3,7 @@
 use super::{PciCard, Protocol};
 
 /// Every `REGISTER_I2C_PCI_DETECTOR` row. V1 is first, then V2.
-pub const CARDS: [PciCard; 125] = [
+pub const CARDS: [PciCard; 132] = [
     PciCard {
         name: "MSI GeForce GTX 1070 Gaming X",
         vendor: 0x10DE,
@@ -877,6 +877,55 @@ pub const CARDS: [PciCard; 125] = [
         vendor: 0x10DE,
         device: 0x2B85,
         subdevice: 0x5300,
+        protocol: Protocol::V2,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 3070 Gaming Trio Plus",
+        vendor: 0x10DE,
+        device: 0x2484,
+        subdevice: 0x3904,
+        protocol: Protocol::V1,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 4060 Ti 16GB Gaming X Slim",
+        vendor: 0x10DE,
+        device: 0x2805,
+        subdevice: 0x5170,
+        protocol: Protocol::V2,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 4090 Suprim X Classic",
+        vendor: 0x10DE,
+        device: 0x2684,
+        subdevice: 0x5105,
+        protocol: Protocol::V2,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 5060 8G Gaming Trio OC",
+        vendor: 0x10DE,
+        device: 0x2D05,
+        subdevice: 0x5372,
+        protocol: Protocol::V2,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 5060 Ti 16G Gaming Trio OC",
+        vendor: 0x10DE,
+        device: 0x2D04,
+        subdevice: 0x5353,
+        protocol: Protocol::V2,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 5060 Ti 8G Gaming Trio OC",
+        vendor: 0x10DE,
+        device: 0x2D04,
+        subdevice: 0x5360,
+        protocol: Protocol::V2,
+    },
+    PciCard {
+        name: "MSI GeForce RTX 5060 Ti Gaming OC",
+        vendor: 0x10DE,
+        device: 0x2D04,
+        subdevice: 0x5354,
         protocol: Protocol::V2,
     },
 ];

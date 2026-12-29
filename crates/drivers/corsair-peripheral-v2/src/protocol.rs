@@ -267,14 +267,16 @@ pub const fn protocol_error_string(code: u8) -> &'static str {
 #[must_use]
 pub const fn link_from_reported_pid(reported_pid: u16) -> LinkState {
     match reported_pid {
-        SLIPSTREAM_WIRELESS_PID1 | SLIPSTREAM_WIRELESS_V2_PID1 | SLIPSTREAM_WIRELESS_PID2 => {
-            LinkState {
-                write_cmd: WRITE_WIRELESS_ID,
-                light_ctrl: LIGHT_CTRL2,
-                skip_reads: false,
-                requery_pid: true,
-            }
-        }
+        SLIPSTREAM_WIRELESS_PID1
+        | SLIPSTREAM_WIRELESS_V2_PID1
+        | SLIPSTREAM_WIRELESS_PID2
+        | crate::devices::SLIPSTREAM_M75_PID
+        | crate::devices::SLIPSTREAM_IRONCLAW_SE_PID => LinkState {
+            write_cmd: WRITE_WIRELESS_ID,
+            light_ctrl: LIGHT_CTRL2,
+            skip_reads: false,
+            requery_pid: true,
+        },
         K57_RGB_WIRED_PID => LinkState {
             write_cmd: K57_WRITE_CMD,
             light_ctrl: LIGHT_CTRL1,

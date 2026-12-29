@@ -354,7 +354,7 @@ mod tests {
             frame().hold(&mut keypad, |_| true),
             Err(StreamError::EnterDirect(_))
         ));
-        assert!(keypad.sent.is_empty());
+        assert_eq!(keypad.sent.len(), 0);
 
         let mut keypad = FakeKeypad {
             fail_at: Some(4),

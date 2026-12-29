@@ -11,11 +11,18 @@ workspace root with the pinned toolchain.
 ## Checklist
 
 - [x] Inventory arithmetic: 205 families and 249 detector sources.
+- [x] Compare the December registration catalog, including the NVAPI PCI table.
+  See [hardware coverage](docs/migration/hardware-catalog.md) for the offline gates.
+- [x] Add dedicated single-color CLI paths for the 18 HID registrations that lacked controls.
+- [ ] Verify device behavior, recovery and teardown with owners. See the
+  [limits for each route](docs/migration/hardware-catalog.md#dedicated-lighting-controls).
 - [x] Each remaining controller family: matcher, packet or command builder,
   crate tests, guarded CLI, ledger row, native directory removed.
 - [x] Profile, settings, and SDK round-trips in `crates/openrustygb-protocol`,
   compared with `crates/openrustygb-protocol/fixtures/`.
-- [x] egui/eframe shell and a plugin host that does not load Qt binaries.
+- [x] Native GPUI shell and a plugin manifest inspector that does not load Qt binaries.
+- [x] Wired Haste 2 local setup editor, combined mouse and lighting profiles,
+  and in-window input checks. See the [editor workflow](docs/architecture/peripheral-workflow.md).
 - [x] Native C, C++, headers, Qt project files, and CMake descriptions deleted.
   `inventory --require-parity` is 205/205. `source-audit --require-rust-only`
   prints `Rust-only source-tree gate: PASS`. Keep `Controllers/.gitkeep`.

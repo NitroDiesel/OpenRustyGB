@@ -161,8 +161,39 @@ const fn keyboard(product_id: u16) -> HidDeviceMatch {
     ipu(product_id, IFACE_1, USAGE_PAGE_FF00, USAGE_1)
 }
 
-/// One entry per active `REGISTER_HID_DETECTOR_*` line, in source order.
-pub const DETECTORS: [Detector; 36] = [
+/// V3 devices have a different LED map from V1/V2. Keep them outside direct dispatch.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[
+    (
+        ipu(0x014F, IFACE_3, USAGE_PAGE_FF00, USAGE_2),
+        "Cooler Master CK351",
+    ),
+    (
+        ipu(0x016D, IFACE_3, USAGE_PAGE_FF00, USAGE_2),
+        "Cooler Master CK721",
+    ),
+    (
+        ipu(0x0183, IFACE_3, USAGE_PAGE_FF0A, USAGE_1),
+        "Cooler Master CK721",
+    ),
+    (
+        ipu(0x01EE, IFACE_3, USAGE_PAGE_FF00, USAGE_2),
+        "Cooler Master CK721 LINE",
+    ),
+    (
+        ipu(0x01F2, IFACE_3, USAGE_PAGE_FF0A, USAGE_1),
+        "Cooler Master CK721 LINE",
+    ),
+    (
+        ipu(0x016F, IFACE_3, USAGE_PAGE_FF00, USAGE_2),
+        "Cooler Master MK721",
+    ),
+    (
+        ipu(0x01C3, IFACE_3, USAGE_PAGE_FF0A, USAGE_1),
+        "Cooler Master MK721",
+    ),
+];
+
+pub const DETECTORS: [Detector; 37] = [
     detector(
         "Cooler Master MasterKeys Pro S",
         keyboard(PID_KEYBOARD_PRO_S),
@@ -332,6 +363,11 @@ pub const DETECTORS: [Detector; 36] = [
         "Cooler Master Radeon RX 6900 GPU",
         interface_only(PID_GPU_6900, IFACE_1),
         Kind::Gpu6900,
+    ),
+    detector(
+        "Cooler Master GM34-CWQ ARGB Monitor",
+        ipu(0x01BF, IFACE_0, USAGE_PAGE_FF00, USAGE_1),
+        Kind::Monitor,
     ),
     detector(
         "Cooler Master GM27-FQS ARGB Monitor",

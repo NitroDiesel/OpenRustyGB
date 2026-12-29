@@ -44,8 +44,9 @@ See the [December change tracker](migration/december-2026.md) before reviewing a
 
 ## Progress
 
-Windows validation used Rust 1.97.1 on 2026-12-26. Verify changed families
-against the pin before extending the inventory.
+The GPUI desktop uses Rust 1.101.0. The 2026-12-26 device and portable ZIP
+checks used Rust 1.97.1. Verify changed families against the pin before
+extending the inventory.
 
 - [x] The strict inventory counts 205/205 families, 249 detector sources and
   208 Rust driver packages. No native family directories or detector sources
@@ -56,9 +57,13 @@ against the pin before extending the inventory.
   and the Wasm sample. See the [Rust checks](migration/rust-only-contract.md).
 - [x] Formatting, strict workspace Clippy, workspace tests and
   `git diff --check` passed on Windows. CI now requires both strict xtask gates.
+- [x] On Windows, the GPUI smoke check exits without creating settings.
+  The simulated editor supports a full mouse and lighting profile round trip.
+  The offline preview keeps profiles in memory and has no hardware callbacks.
 - [x] Two no-argument launches exited 0 with identical Haste 2 probe output.
   The native GUI opened on the Plugins tab with a sample manifest folder and
-  closed normally. Keyboard, filtering, copy and drop behavior have egui tests.
+  closed normally. These results predate the switch to GPUI 0.3.0 on Rust
+  1.101.0. Repeat native interaction and packaging checks on each target.
 - [x] Verified a [local Windows x64 portable ZIP](../packaging/windows/README.md)
   by checksum, extraction, import inspection and clean GUI startup and shutdown.
   The release-profile executable imports WinUSB, HID and VCRUNTIME140. The
@@ -81,18 +86,33 @@ against the pin before extending the inventory.
   `*.orp.json` metadata and can copy a report. No native plugins execute.
   Its only lighting command is a user-triggered three-second wheel preview
   for a unique exact Haste 2 match.
+  The offline layout explorer covers Alloy Rise 75 regional layouts,
+  QuadCast 2 S light positions and Cloud Flight 2 effects. It does not probe
+  hardware or expand the set of writable devices. Optional local artwork on
+  Windows is hash-checked before decoding and excluded from packages.
+  Alternating blends between two colors using the same Rust sampler in the
+  editor and wheel preview. Its second color lives in the optional profile
+  extension. OpenRGB v6 readers still see the base color.
 - Profile and settings codecs round-trip their fixtures and preserve the source
   spelling of finite fractional and exponent numbers. Plain integers must fit
   `i64`. The desktop and CLI can create and load named v6 JSON base colors.
-  The optional OpenRustyGB object stores Solid, Breathe or Spectrum, brightness
-  and period. Loading changes the editor only. Controller-specific settings remain open.
+  The optional OpenRustyGB object stores Solid, Breathe, Alternating or Spectrum,
+  brightness, period and an optional [wired Haste 2 draft](architecture/peripheral-workflow.md).
+  The desktop and CLI share this format. DPI, rate and button assignments
+  stay local. Device readback and programming for these settings remain open.
+  Input check counts focused window events across devices. It cannot measure
+  an individual device's USB report rate.
 - The SDK server binds to IPv4 loopback without client authentication. Default
   discovery polls for a unique Haste 2 and refuses changes. Virtual mode lets
   local clients list saved names and load base colors into a software wheel.
   Preview-once requires explicit confirmation and permits one three-second
   hardware preview within 30 seconds. See [SDK options](../README.md#local-sdk-server).
-- The CLI runs bounded WebAssembly effects offline. See the
+- The CLI and GPUI run bounded WebAssembly effects offline. See the
   [effect contract](architecture/effect-plugins.md). Desktop scans read metadata only.
+  Render prepares the frame sequence on a worker.
+- The [hardware catalog](migration/hardware-catalog.md) tracks individual
+  registrations, platform guards and known matching gaps separately from
+  controller-family counts. Inventory checks the catalog digest and owners.
 - The Windows native HID backend cannot read input control reports for the
   Alienware AW3423DWF. This command refuses before I/O. Do not substitute
   feature reports or interrupt reads.

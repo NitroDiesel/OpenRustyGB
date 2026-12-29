@@ -243,7 +243,7 @@ pub const V3_MODES: [ModeSpec; 7] = [
 ];
 
 /// Thirty-two PCI rows. Every vendor is `AMD`.
-pub const CARDS: [PciCard; 32] = [
+pub const CARDS: [PciCard; 34] = [
     card(
         "Sapphire Radeon RX 470/480 Nitro+",
         0x67DF,
@@ -466,6 +466,20 @@ pub const CARDS: [PciCard; 32] = [
         0x7550,
         SAPPHIRE_SUBVENDOR,
         0x3490,
+        Protocol::V3,
+    ),
+    card(
+        "Sapphire PURE RX 7700 XT Frostpunk 2",
+        0x747E,
+        SAPPHIRE_SUBVENDOR,
+        0xC475,
+        Protocol::V3,
+    ),
+    card(
+        "Sapphire Radeon RX 9070 XT Nitro+",
+        0x7550,
+        SAPPHIRE_SUBVENDOR,
+        0x4892,
         Protocol::V3,
     ),
 ];
@@ -711,7 +725,7 @@ mod tests {
 
     #[test]
     fn pci_rows_and_receive_byte_identity() {
-        assert_eq!(CARDS.len(), 32);
+        assert_eq!(CARDS.len(), 34);
         assert_eq!(CARDS[0].protocol, Protocol::V1);
         assert_eq!(CARDS[0].subvendor, SAPPHIRE_LEGACY_SUBVENDOR);
         assert_eq!((CARDS[0].device, CARDS[0].subdevice), (0x67DF, 0xE347));

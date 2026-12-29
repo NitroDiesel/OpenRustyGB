@@ -35,7 +35,7 @@ pub struct Model {
     pub name: &'static str,
 }
 
-pub const MODELS: [Model; 4] = [
+pub const MODELS: [Model; 6] = [
     Model {
         product_id: 0x7A3F,
         kind: EndpointKind::Keyboard,
@@ -55,6 +55,16 @@ pub const MODELS: [Model; 4] = [
         product_id: 0x7A44,
         kind: EndpointKind::Backlight,
         name: "Gigabyte Aorus 15BKF Backlight",
+    },
+    Model {
+        product_id: 0x8005,
+        kind: EndpointKind::Keyboard,
+        name: "Gigabyte Aorus 16X Keyboard",
+    },
+    Model {
+        product_id: 0x8012,
+        kind: EndpointKind::Backlight,
+        name: "Gigabyte Aorus 16X Backlight",
     },
 ];
 
@@ -331,7 +341,9 @@ impl CustomTransaction {
             data[offset + 1..offset + 4].copy_from_slice(&[color.r, color.g, color.b]);
         }
         let color_reports = data
-            .chunks_exact(64)
+            .as_chunks::<64>()
+            .0
+            .iter()
             .map(|chunk| {
                 let mut report = [0u8; COLOR_REPORT_LEN];
                 report[1..].copy_from_slice(chunk);
@@ -492,7 +504,7 @@ mod tests {
 
     #[test]
     fn exact_four_detectors_are_preserved() {
-        assert_eq!(MODELS.len(), 4);
+        assert_eq!(MODELS.len(), 6);
         for model in MODELS {
             let ep = HidEndpointInfo::new(
                 std::sync::Arc::<[u8]>::from(&b"x"[..]),

@@ -1676,7 +1676,7 @@ mod tests {
 
         let end = light_board_map(&flash_with(&[0xE0], 100, 21, 0, 0, 8, 8)).required();
         assert_eq!(end.led_count, 0);
-        assert!(placed(&end).is_empty());
+        assert_eq!(placed(&end), []);
 
         let triangle = light_board_map(&flash_with(
             &[0x04],
@@ -1689,7 +1689,7 @@ mod tests {
         ))
         .required();
         assert_eq!(triangle.led_count, 3);
-        assert!(placed(&triangle).is_empty());
+        assert_eq!(placed(&triangle), []);
 
         let square = light_board_map(&flash_with(&[0x08], 100, 0, 0, 0, 20, 12)).required();
         assert_eq!(square.led_count, 4);
@@ -1730,7 +1730,7 @@ mod tests {
         assert_eq!(zones[0].leds_min, 0);
         assert_eq!(zones[0].flags, 0x3E);
         assert_eq!(zones[0].kind, ZoneKind::Linear);
-        assert!(zones[0].matrix.is_empty());
+        assert_eq!(zones[0].matrix, []);
         assert_eq!(zones[1].led_names, Vec::<String>::new());
         assert_eq!(zones[2].name, "RGB HUB CH3");
         assert_eq!(zones[3].led_names.len(), 4);

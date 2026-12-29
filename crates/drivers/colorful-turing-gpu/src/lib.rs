@@ -444,8 +444,8 @@ mod tests {
             apply(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, Effect::Breathing, &[]),
             Err(Error::Prepare(PrepareError::ColorCount(0)))
         ));
-        assert!(bus.writes.is_empty());
-        assert!(bus.reads.is_empty());
+        assert_eq!(bus.writes, []);
+        assert_eq!(bus.reads, []);
 
         apply(
             &mut bus,

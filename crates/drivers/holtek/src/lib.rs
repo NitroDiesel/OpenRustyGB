@@ -6,6 +6,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod v70;
+
+/// A1E8 lighting changes require a profile read and write.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[(
+    HidDeviceMatch {
+        vendor_id: HOLTEK_VID,
+        product_id: 0xA1E8,
+        interface_number: Some(2),
+        usage_page: Some(0xFF00),
+        usage: Some(0xFF00),
+    },
+    "Motospeed V70",
+)];
+
 use std::fmt;
 
 use openrustygb_domain::{
@@ -580,7 +595,7 @@ mod tests {
                 actual: 0
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
         let error = write_a070_color(&mut writer, &[Rgb8::BLACK, Rgb8::new(1, 2, 3)]).unwrap_err();
         assert!(matches!(
             error,
@@ -589,7 +604,7 @@ mod tests {
                 actual: 2
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -601,7 +616,7 @@ mod tests {
                 matches!(error, WriteError::Report(ReportError::Mode(rejected)) if rejected == mode)
             );
         }
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
         write_a070_mode(&mut writer, A070_MODE_BREATHING_MEDIUM).unwrap();
         assert_eq!(writer.reports.len(), 1);
     }
@@ -683,7 +698,7 @@ mod tests {
                 mode: A1FA_MODE_STATIC
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]

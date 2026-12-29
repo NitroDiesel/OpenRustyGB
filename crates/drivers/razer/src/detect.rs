@@ -65,8 +65,71 @@ const fn row(
     }
 }
 
-/// Compiled detector rows, in source order.
+/// Compiled detector rows. The December additions have distinct product IDs.
 pub static DETECTORS: &[Detector] = &[
+    row(
+        "Razer Huntsman V3 HE Magnetic Mini",
+        RAZER_VID,
+        0x02E4,
+        Some(3),
+        Some(12),
+        Some(1),
+        Kind::Standard,
+    ),
+    row(
+        "Razer Basilisk V4 Pro (Wired)",
+        RAZER_VID,
+        0x00E2,
+        Some(3),
+        Some(12),
+        Some(1),
+        Kind::Standard,
+    ),
+    row(
+        "Razer Basilisk V4 Pro (Wireless)",
+        RAZER_VID,
+        0x00E3,
+        Some(3),
+        Some(12),
+        Some(1),
+        Kind::Standard,
+    ),
+    row(
+        "Razer Naga Pro V3 (Wired)",
+        RAZER_VID,
+        0x00E7,
+        None,
+        Some(1),
+        Some(3),
+        Kind::Standard,
+    ),
+    row(
+        "Razer Naga Pro V3 (Wireless)",
+        RAZER_VID,
+        0x00E8,
+        None,
+        Some(1),
+        Some(3),
+        Kind::Standard,
+    ),
+    row(
+        "Razer Mouse Dock V2 Pro",
+        RAZER_VID,
+        0x00F1,
+        Some(3),
+        Some(12),
+        Some(1),
+        Kind::Standard,
+    ),
+    row(
+        "Razer Raptor 27 (165 Hz)",
+        RAZER_VID,
+        0x0F28,
+        Some(0),
+        Some(12),
+        Some(1),
+        Kind::Standard,
+    ),
     row(
         "Razer Blackwidow 2019",
         0x1532,
@@ -1912,8 +1975,8 @@ mod tests {
     }
 
     #[test]
-    fn two_hundred_rows_and_constraint_negatives() {
-        assert_eq!(DETECTORS.len(), 200);
+    fn registered_rows_and_constraint_negatives() {
+        assert_eq!(DETECTORS.len(), 207);
         assert_eq!(
             DETECTORS
                 .iter()

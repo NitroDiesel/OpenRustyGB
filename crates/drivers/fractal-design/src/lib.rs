@@ -159,7 +159,7 @@ fn report(family: u8, command: u8, payload: &[u8]) -> OutputReport<REPORT_LEN> {
 
 fn frame(colors: &[Rgb8; LED_COUNT]) -> [u8; FRAME_LEN] {
     let mut bytes = [0; FRAME_LEN];
-    for (target, color) in bytes.chunks_exact_mut(3).zip(colors) {
+    for (target, color) in bytes.as_chunks_mut::<3>().0.iter_mut().zip(colors) {
         target.copy_from_slice(&[color.r, color.g, color.b]);
     }
     bytes

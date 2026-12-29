@@ -22,6 +22,22 @@ pub struct Detector {
 /// Shipped detector rows, in native table order.
 pub static DETECTORS: &[Detector] = &[
     Detector {
+        name: "PNY GeForce RTX 3060 XLR8 REVEL EPIC-X LHR",
+        vendor: 0x10DE,
+        device: 0x2504,
+        subsystem_vendor: 0x196E,
+        subsystem_device: 0x138F,
+        treats_rgbw_as_rgb: true,
+    },
+    Detector {
+        name: "Gainward GeForce RTX 4070 SUPER Ghost",
+        vendor: 0x10DE,
+        device: 0x2783,
+        subsystem_vendor: 0x10B0,
+        subsystem_device: 0xF303,
+        treats_rgbw_as_rgb: false,
+    },
+    Detector {
         name: "Palit GeForce RTX 2060",
         vendor: 0x10DE,
         device: 0x1E89,

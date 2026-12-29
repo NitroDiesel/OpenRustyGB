@@ -1175,7 +1175,7 @@ mod tests {
                 actual: 0
             })
         ));
-        assert!(rejected.writes.is_empty());
+        assert_eq!(rejected.writes.len(), 0);
     }
 
     #[test]

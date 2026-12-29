@@ -367,7 +367,7 @@ impl Transaction {
             reports.push(feature([0; DATA_LEN]));
         }
         let mut color_buf = [0u8; 576];
-        for chunk in color_buf.chunks_exact_mut(4) {
+        for chunk in color_buf.as_chunks_mut::<4>().0 {
             chunk[0] = 0x80;
         }
         for (color, pos) in colors.iter().zip(LED_SEQUENCE_POSITIONS) {

@@ -204,7 +204,13 @@ const fn layout_for_keyboard_pid(product_id: u16) -> KeyboardLayout {
     }
 }
 
-pub const DEVICES: [Device; 37] = [
+pub const DEVICES: [Device; 39] = [
+    keyboard(
+        "Corsair K70 RGB PRO Optomechanical",
+        0x1BC6,
+        layout_for_keyboard_pid(0x1BC6),
+    ),
+    mouse("Corsair Sabre RGB Optical", 0x1B32),
     keyboard(
         "Corsair K55 RGB",
         K55_RGB_PID,
@@ -356,6 +362,11 @@ pub const MATCHES: [HidDeviceMatch; DEVICES.len()] = {
 
 #[must_use]
 pub fn match_model(endpoint: &HidEndpointInfo) -> Option<&'static Device> {
+    // The December V2 driver owns this collection. Do not let the older
+    // interface-only registration claim the V2 command channel as well.
+    if endpoint.product_id == K65_MINI_PID && endpoint.usage_page == 0xFF42 {
+        return None;
+    }
     DEVICES
         .iter()
         .find(|device| device.matcher().matches(endpoint))

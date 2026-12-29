@@ -655,6 +655,15 @@ pub fn matches(endpoint: &HidEndpointInfo) -> bool {
 
 #[must_use]
 pub fn match_model(endpoint: &HidEndpointInfo) -> Option<Model> {
+    if (HidDeviceMatch {
+        interface_number: Some(1),
+        usage_page: Some(0xFFFF),
+        ..AKKO_MATCH
+    })
+    .matches(endpoint)
+    {
+        return Some(Model::Akko3068BPlus);
+    }
     Model::ALL
         .iter()
         .copied()

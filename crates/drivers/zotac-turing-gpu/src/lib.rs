@@ -325,7 +325,7 @@ mod tests {
             apply_mode(&mut bus, I2C_ADDRESS, 0x09, &[color], SPEED_NORMAL),
             Err(Error::Mode(0x09))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         bus.fail_write = true;
         assert!(!probe_controller(&mut bus, I2C_ADDRESS));

@@ -223,7 +223,12 @@ fn report65(data: &[u8; 64]) -> Vec<u8> {
 
 fn fs_color_reports(colors: &[Rgb8], array: u8) -> Vec<Vec<u8>> {
     let mut rgb = vec![0u8; colors.len() * 3];
-    for (chunk, c) in rgb.chunks_exact_mut(3).zip(colors.iter().copied()) {
+    for (chunk, c) in rgb
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(colors.iter().copied())
+    {
         chunk.copy_from_slice(&[c.r, c.g, c.b]);
     }
     let packets = colors.len().div_ceil(V3_PACKET_LEDS);
@@ -346,7 +351,12 @@ pub fn frame(model: Model, zone_counts: &[usize], colors: &[Rgb8]) -> Result<Fra
                 let packet_count = usize::from(native_count).div_ceil(V2_PACKET_LEDS);
                 let zone_colors = &colors[base..base + count];
                 let mut rgb = vec![0u8; usize::from(native_count) * 3];
-                for (slot, c) in rgb.chunks_exact_mut(3).zip(zone_colors.iter().copied()) {
+                for (slot, c) in rgb
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(zone_colors.iter().copied())
+                {
                     slot.copy_from_slice(&[c.r, c.g, c.b]);
                 }
                 for packet in 0..packet_count {

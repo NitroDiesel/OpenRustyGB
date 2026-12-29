@@ -606,7 +606,7 @@ mod tests {
         recorder.out.clear();
         let error = apply_colors(&mut recorder, &[Rgb8::BLACK]).unwrap_err();
         assert!(matches!(error, Error::ColorCount(1)));
-        assert!(recorder.out.is_empty());
+        assert_eq!(recorder.out, []);
     }
 
     #[test]

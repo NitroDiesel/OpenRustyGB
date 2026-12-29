@@ -7,7 +7,7 @@ without arguments runs a passive Haste 2 probe. Do not run the GUI as root.
 | Target | Build prerequisites | Development package entry point |
 | --- | --- | --- |
 | Windows x64 | MSVC build tools and Windows SDK | `OpenRustyGB-GUI.cmd` |
-| Linux x64 | glibc, system linker, graphical X11 or Wayland session and OpenGL | `./openrustygb-gui.sh` |
+| Linux x64 | glibc, system linker, xkbcommon development libraries, X11 or Wayland and a Vulkan or OpenGL ES driver | `./openrustygb-gui.sh` |
 | macOS Apple silicon | Xcode Command Line Tools, arm64 Rust toolchain | `OpenRustyGB.app` |
 | macOS Intel | Xcode Command Line Tools, x86_64 Rust toolchain | `OpenRustyGB.app` |
 
@@ -24,9 +24,12 @@ Keep its checksum next to the ZIP. See [verification details](../packaging/windo
 
 ## Linux
 
-The desktop loads libxkbcommon at runtime. X11 also needs libxkbcommon-x11.
-On Debian and Ubuntu, install `libxkbcommon0`, `libxkbcommon-x11-0` and a
-working OpenGL driver. The CLI and SDK server work without a display.
+On Debian and Ubuntu, build with `pkg-config`, `libxkbcommon-dev`,
+`libxkbcommon-x11-dev`, `libxcb1-dev`, `libx11-dev`, `libx11-xcb-dev`,
+`libxcb-xkb-dev` and `libwayland-dev`. GPUI uses wgpu for rendering.
+For a virtual display, install `xvfb`, `xauth`, `libvulkan1`,
+`mesa-vulkan-drivers` and `libgl1-mesa-dri`. The CLI and SDK server work
+without a display.
 
 The HID backend uses hidraw. Listing a device can succeed without permission
 to open it. Check the node's permissions and the USB interface number before

@@ -212,6 +212,6 @@ mod tests {
         };
         apply_color(&mut fake, &[Rgb8::new(1, 2, 3)]).unwrap();
         assert_eq!(fake.resets, 0);
-        assert!(fake.controls.is_empty());
+        assert_eq!(fake.controls, []);
     }
 }

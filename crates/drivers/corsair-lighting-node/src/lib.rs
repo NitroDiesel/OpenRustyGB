@@ -1139,7 +1139,7 @@ mod tests {
             invalid_mode,
             Err(Error::Protocol(ProtocolError::InvalidMode(0x0B)))
         ));
-        assert!(fake.writes.is_empty());
+        assert_eq!(fake.writes.len(), 0);
 
         let wrong_colors = apply_effect(
             &mut fake,
@@ -1161,14 +1161,14 @@ mod tests {
                 actual: 2
             }))
         ));
-        assert!(fake.writes.is_empty());
+        assert_eq!(fake.writes.len(), 0);
 
         let too_many = apply_direct(&mut fake, 0, &vec![Rgb8::BLACK; 205]);
         assert!(matches!(
             too_many,
             Err(Error::Protocol(ProtocolError::TooManyLeds(205)))
         ));
-        assert!(fake.writes.is_empty());
+        assert_eq!(fake.writes.len(), 0);
 
         assert!(matches!(
             mode_packets(0, 0, MODE_DIRECT, 0, false, false, &[Rgb8::BLACK]),
@@ -1283,7 +1283,7 @@ mod tests {
             model.zone_names,
             ["Corsair RGB Header 1", "Corsair RGB Header 2"]
         );
-        assert!(model.led_names.is_empty());
+        assert_eq!(model.led_names.len(), 0);
         assert_eq!(model.modes.len(), 12);
         assert_eq!(model.modes[0].name, "Direct");
         assert_eq!(model.modes[0].value, MODE_DIRECT);

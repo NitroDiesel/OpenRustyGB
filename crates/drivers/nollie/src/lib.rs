@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod serial;
+
 use std::fmt;
 use std::thread;
 use std::time::Duration;

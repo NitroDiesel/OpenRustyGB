@@ -21,6 +21,7 @@ mod source;
 
 pub use error::PluginError;
 pub use host::{Effect, EffectModule, FrameInput, Limits};
+pub use source::Manifest as EffectManifest;
 
 /// Version of the guest contract. `orp_abi_version` must return this value.
 pub const ABI_VERSION: u32 = 1;

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod dependency_audit;
+mod hardware;
 mod portable;
 mod source_audit;
 
@@ -511,6 +512,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         [command] if command == "inventory" => inventory(false),
         [command, flag] if command == "inventory" && flag == "--require-parity" => inventory(true),
         [command, path] if command == "compare-reference" => compare_reference(Path::new(path)),
+        [command, path] if command == "hardware-catalog" => hardware::run(Path::new(path), false),
+        [command, path, flag] if command == "hardware-catalog" && flag == "--write" => hardware::run(Path::new(path), true),
         [command] if command == "dependency-audit" => dependency_audit::run(repository_root()?),
         [command] if command == "source-audit" => source_audit::run(repository_root()?, false),
         [command, flag]
@@ -523,7 +526,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [command, options @ ..] if command == "verify-portable" => portable::verify(options),
         _ => Err(format!(
-            "usage: cargo xtask inventory [--require-parity]\n       cargo xtask compare-reference <OpenRGB-directory>\n       cargo xtask source-audit [--require-rust-only]\n       cargo xtask dependency-audit\n       {}",
+            "usage: cargo xtask inventory [--require-parity]\n       cargo xtask compare-reference <OpenRGB-directory>\n       cargo xtask hardware-catalog <OpenRGB-directory> [--write]\n       cargo xtask source-audit [--require-rust-only]\n       cargo xtask dependency-audit\n       {}",
             portable::USAGE
         )
         .into()),
@@ -572,6 +575,7 @@ fn compare_reference(reference: &Path) -> Result<(), Box<dyn Error>> {
 
 fn inventory(require_parity: bool) -> Result<(), Box<dyn Error>> {
     let root = repository_root()?;
+    hardware::verify(root)?;
     let controllers = root.join("Controllers");
     let families = immediate_directories(&controllers)?;
     let detector_sources = detector_sources(&controllers)?;

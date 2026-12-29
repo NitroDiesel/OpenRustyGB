@@ -143,7 +143,7 @@ fn sw_params(expected: Option<usize>, light_ctrl: u8, skip_reads: bool) -> Direc
 
 #[test]
 fn matchers_cover_every_detector_and_reject_wrong_hid_fields() {
-    assert_eq!(DEVICES.len(), 32);
+    assert_eq!(DEVICES.len(), 42);
     assert_eq!(MATCHES.len(), DEVICES.len());
     for (device, matcher) in DEVICES.iter().zip(MATCHES) {
         assert_eq!(device.matcher(), matcher);
@@ -202,6 +202,9 @@ fn software_and_hardware_follow_the_detector_not_the_receiver_name() {
     assert_eq!(by_pid(K55_RGB_PRO_PID).protocol_led_count(), Some(6));
     assert_eq!(by_pid(DARK_CORE_RGB_PID).protocol_led_count(), Some(12));
     assert_eq!(by_pid(IRONCLAW_WIRELESS_PID).protocol_led_count(), Some(6));
+    assert_eq!(by_pid(0x2B32).protocol_led_count(), Some(6));
+    assert_eq!(by_pid(0x1BF1).protocol_led_count(), Some(2));
+    assert_eq!(by_pid(0x1BE3).protocol_led_count(), Some(5));
     assert_eq!(by_pid(HARPOON_WIRELESS_PID).protocol_led_count(), Some(2));
     assert_eq!(by_pid(KATAR_PRO_PID).protocol_led_count(), Some(2));
     assert_eq!(
@@ -252,7 +255,7 @@ fn descriptions_list_direct_and_hardware_static_without_matrix_led_names() {
             .unwrap(),
     );
     assert_eq!(matrix.zone_names, ["Keyboard"]);
-    assert!(matrix.led_names.is_empty());
+    assert_eq!(matrix.led_names.len(), 0);
 }
 
 #[test]
@@ -263,6 +266,8 @@ fn link_probe_changes_write_cmd_for_k57_and_slipstream() {
     assert!(k57.skip_reads);
     assert!(!k57.requery_pid);
     for pid in [
+        0x1BDC,
+        0x2B00,
         SLIPSTREAM_WIRELESS_PID1,
         SLIPSTREAM_WIRELESS_PID2,
         SLIPSTREAM_WIRELESS_V2_PID1,
@@ -429,8 +434,8 @@ fn fixed_led_counts_reject_empty_and_short_colors_before_any_write() {
             actual: 0
         }))
     ));
-    assert!(fake.writes.is_empty());
-    assert!(fake.timeouts.is_empty());
+    assert_eq!(fake.writes.len(), 0);
+    assert_eq!(fake.timeouts, []);
     let katar = DEVICES
         .iter()
         .find(|device| device.product_id == KATAR_PRO_PID)
@@ -447,7 +452,7 @@ fn fixed_led_counts_reject_empty_and_short_colors_before_any_write() {
             actual: 1
         }))
     ));
-    assert!(fake.writes.is_empty());
+    assert_eq!(fake.writes.len(), 0);
 }
 
 #[test]
@@ -506,7 +511,7 @@ fn hardware_direct_uses_triplets_or_colour_blocks_from_light_ctrl() {
         &colors,
     )
     .unwrap();
-    assert!(triplets.timeouts.is_empty());
+    assert_eq!(triplets.timeouts, []);
     assert_eq!(triplets.writes[1][4], 8);
     assert_eq!(&triplets.writes[1][8..16], &[0x12, 0x00, 9, 8, 7, 1, 2, 3]);
     let mut planes = Fake::<WRITE_SIZE>::quiet();
@@ -542,7 +547,7 @@ fn hardware_direct_uses_triplets_or_colour_blocks_from_light_ctrl() {
         error,
         Err(Error::Report(ReportError::LightControl(0)))
     ));
-    assert!(rejected.writes.is_empty());
+    assert_eq!(rejected.writes.len(), 0);
 }
 
 #[test]
@@ -587,7 +592,7 @@ fn k57_skip_reads_uses_write_cmd_0x80_and_does_not_read() {
         &[Rgb8::new(4, 5, 6)],
     )
     .unwrap();
-    assert!(fake.timeouts.is_empty());
+    assert_eq!(fake.timeouts, []);
     assert!(fake.writes.iter().all(|report| report[1] == K57_WRITE_CMD));
     assert_eq!(fake.writes[1][4], 3);
     assert_eq!(&fake.writes[1][8..11], &[4, 5, 6]);
@@ -615,7 +620,7 @@ fn mismatched_packet_size_short_write_and_stuck_input_fail_cleanly() {
             pkt_sze: 64
         }))
     ));
-    assert!(fake.writes.is_empty());
+    assert_eq!(fake.writes.len(), 0);
 
     fake.short = Some(3);
     let short = apply_direct(
@@ -644,7 +649,7 @@ fn mismatched_packet_size_short_write_and_stuck_input_fail_cleanly() {
         Err(Error::Report(ReportError::InputNotDrained))
     ));
     assert_eq!(stuck.timeouts.len(), DRAIN_LIMIT);
-    assert!(stuck.writes.is_empty());
+    assert_eq!(stuck.writes.len(), 0);
 
     let read_error = apply_direct(
         &mut FailRead,

@@ -966,6 +966,24 @@ mod tests {
     }
 
     #[test]
+    fn december_extended_frames_keep_product_geometry_and_transaction_ids() {
+        for (pid, rows, cols, tx) in [
+            (0x02E4, 6, 22, 0x3F),
+            (0x00E2, 1, 13, 0x1F),
+            (0x00E3, 1, 13, 0x1F),
+            (0x00E7, 1, 3, 0x1F),
+            (0x00E8, 1, 3, 0x1F),
+            (0x00F1, 1, 8, 0xFF),
+            (0x0F28, 1, 12, 0x1F),
+        ] {
+            let reports = direct_reports(pid, &vec![color(9, 8, 7); rows * cols]).unwrap();
+            assert_eq!(reports.len(), rows + 1);
+            assert!(reports.iter().all(|r| r.bytes[2] == tx));
+            assert!(direct_reports(pid, &vec![color(9, 8, 7); rows * cols - 1]).is_err());
+        }
+    }
+
+    #[test]
     fn linear_firefly_keeps_data_size_32_and_none_matrix_sends_nothing() {
         let colors = vec![color(9, 8, 7); 15];
         let reports = direct_reports(0x0C00, &colors).unwrap();
@@ -973,11 +991,7 @@ mod tests {
         assert_eq!(&reports[0].bytes[7..9], &[0x03, 0x0C]);
         assert_eq!(&reports[0].bytes[9..11], &[0x00, 14]);
         assert_eq!(&reports[0].bytes[11..14], &[9, 8, 7]);
-        assert!(
-            direct_reports(0x0504, &[color(1, 2, 3)])
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(direct_reports(0x0504, &[color(1, 2, 3)]).unwrap(), []);
         assert!(matches!(
             direct_reports(0x0504, &[]).unwrap_err(),
             PrepareError::ShortColors

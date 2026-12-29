@@ -550,7 +550,7 @@ mod tests {
             .unwrap_err(),
             ApplyError::Prepare(PrepareError::Zone(MAX_ZONES))
         ));
-        assert!(skipped.calls.is_empty());
+        assert_eq!(skipped.calls, []);
 
         let mut kept = Bus {
             calls: Vec::new(),
@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn matcher_uses_the_pci_table_and_the_rgbw_flag() {
-        assert_eq!(DETECTORS.len(), 37);
+        assert_eq!(DETECTORS.len(), 39);
         assert!(DETECTORS.iter().all(|row| row.vendor == 0x10DE));
         let palit = match_detector(
             Detector {

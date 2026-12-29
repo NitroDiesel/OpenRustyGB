@@ -1,12 +1,14 @@
-//! Named color profiles shared by the CLI and the desktop. This module never
-//! enumerates hardware. Loading a file returns a color, not a device command.
+//! Named lighting profiles with optional local mouse settings. No hardware access.
+mod mouse;
+mod mouse_cli;
+pub(super) use mouse_cli::{USAGE as MOUSE_USAGE, dispatch as mouse_command};
 
 use std::env;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use openrustygb_domain::{Effect, Lighting};
+use openrustygb_domain::{DeviceProfile, Effect, Lighting, validate_profile_name as validate};
 use openrustygb_protocol::{Json, decode_profile, encode_profile};
 use tempfile::NamedTempFile;
 
@@ -47,38 +49,19 @@ pub(super) fn load(name: &str) -> Result<[u8; 3], String> {
 }
 
 pub(super) fn load_lighting(name: &str) -> Result<Lighting, String> {
-    read(&config_root()?.join("profiles"), name)
+    load_profile(name).map(|profile| profile.lighting)
 }
 
 pub(super) fn save(name: &str, light: Lighting) -> Result<(), String> {
-    create(&config_root()?.join("profiles"), name, light)
+    save_profile(name, light.into())
 }
 
-fn validate(name: &str) -> Result<(), String> {
-    if name.is_empty()
-        || name.trim() != name
-        || name.chars().count() > 64
-        || name.len() > 250
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-    {
-        return Err("Use 1–64 letters, numbers, spaces, hyphens or underscores. Remove leading or trailing spaces.".into());
-    }
-    if !(3..=5).contains(&name.len()) {
-        return Ok(());
-    }
-    let upper = name.to_ascii_uppercase();
-    if matches!(upper.as_str(), "CON" | "AUX" | "PRN" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            upper.strip_prefix(prefix).is_some_and(|suffix| {
-                suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix)
-            })
-        })
-    {
-        return Err("Choose a different name. This one is reserved by Windows.".into());
-    }
-    Ok(())
+pub(super) fn load_profile(name: &str) -> Result<DeviceProfile, String> {
+    read(&config_root()?.join("profiles"), name)
+}
+
+pub(super) fn save_profile(name: &str, profile: DeviceProfile) -> Result<(), String> {
+    create(&config_root()?.join("profiles"), name, profile)
 }
 
 fn link(meta: &Metadata) -> bool {
@@ -133,8 +116,12 @@ fn names(dir: &Path, limit: usize) -> Result<Vec<String>, String> {
     Ok(result)
 }
 
-fn create(dir: &Path, name: &str, light: Lighting) -> Result<(), String> {
+fn create(dir: &Path, name: &str, profile: DeviceProfile) -> Result<(), String> {
     validate(name)?;
+    let light = profile.lighting;
+    if profile.mouse.is_some_and(|setup| !setup.is_valid()) {
+        return Err("Invalid mouse settings.".into());
+    }
     if !light.is_valid() {
         return Err("Brightness must be 0–100 and the period must be 500–10000 ms.".into());
     }
@@ -151,24 +138,27 @@ fn create(dir: &Path, name: &str, light: Lighting) -> Result<(), String> {
     }
     // OpenRGB stores the red channel in the low byte. A base color works
     // offline without inventing a controller identity or a device snapshot.
-    let [r, g, b] = light.color;
-    let color = u32::from_le_bytes([r, g, b, 0]);
+    let pack = |[r, g, b]: [u8; 3]| Json::Int(i64::from(u32::from_le_bytes([r, g, b, 0])));
+    let mut options = vec![
+        (
+            "effect".into(),
+            Json::String(effect_name(light.effect).into()),
+        ),
+        ("brightness".into(), Json::Int(i64::from(light.brightness))),
+        ("period_ms".into(), Json::Int(i64::from(light.period_ms))),
+    ];
+    if let Effect::Alternating(second) = light.effect {
+        options.push(("second_color".into(), pack(second)));
+    }
+    if let Some(setup) = profile.mouse {
+        options.push((mouse::KEY.into(), mouse::encode(setup)));
+    }
     let document = Json::Object(vec![
         ("profile_version".into(), Json::Int(VERSION)),
         ("profile_name".into(), Json::String(name.to_owned())),
-        ("base_color".into(), Json::Int(i64::from(color))),
+        ("base_color".into(), pack(light.color)),
         ("controllers".into(), Json::Array(Vec::new())),
-        (
-            "openrustygb".into(),
-            Json::Object(vec![
-                (
-                    "effect".into(),
-                    Json::String(effect_name(light.effect).into()),
-                ),
-                ("brightness".into(), Json::Int(i64::from(light.brightness))),
-                ("period_ms".into(), Json::Int(i64::from(light.period_ms))),
-            ]),
-        ),
+        ("openrustygb".into(), Json::Object(options)),
     ]);
     let mut temp = NamedTempFile::new_in(dir).map_err(disk_error)?;
     temp.write_all(encode_profile(&document).as_bytes())
@@ -189,20 +179,33 @@ pub(super) fn effect_name(effect: Effect) -> &'static str {
     match effect {
         Effect::Solid => "solid",
         Effect::Breathe => "breathe",
+        Effect::Alternating(_) => "alternating",
         Effect::Spectrum => "spectrum",
     }
 }
 
-pub(super) fn effect(value: &str) -> Result<Effect, String> {
-    match value {
-        "solid" => Ok(Effect::Solid),
-        "breathe" => Ok(Effect::Breathe),
-        "spectrum" => Ok(Effect::Spectrum),
-        _ => Err("Choose solid, breathe or spectrum.".into()),
+pub(super) fn effect(value: &str, second: Option<[u8; 3]>) -> Result<Effect, String> {
+    match (value, second) {
+        ("alternating", Some(rgb)) => Ok(Effect::Alternating(rgb)),
+        ("alternating", None) => Err("Alternating requires a second color.".into()),
+        (_, Some(_)) => Err("Only alternating accepts a second color.".into()),
+        ("solid", None) => Ok(Effect::Solid),
+        ("breathe", None) => Ok(Effect::Breathe),
+        ("spectrum", None) => Ok(Effect::Spectrum),
+        _ => Err("Choose solid, breathe, alternating or spectrum.".into()),
     }
 }
 
-fn read(dir: &Path, name: &str) -> Result<Lighting, String> {
+fn unpack(value: &Json) -> Result<[u8; 3], String> {
+    let packed = value
+        .as_int()
+        .filter(|n| (0..=0xff_ffff).contains(n))
+        .ok_or("Expected a 24-bit RGB color.")?;
+    let [r, g, b, ..] = packed.to_le_bytes();
+    Ok([r, g, b])
+}
+
+fn read(dir: &Path, name: &str) -> Result<DeviceProfile, String> {
     validate(name)?;
     if !directory_exists(dir)? {
         return Err("Profile not found.".into());
@@ -241,15 +244,13 @@ fn read(dir: &Path, name: &str) -> Result<Lighting, String> {
     if profile.object_get("profile_version").and_then(Json::as_int) != Some(VERSION) {
         return Err("Only OpenRGB version 6 JSON profiles are supported.".into());
     }
-    let color = profile
-        .object_get("base_color")
-        .and_then(Json::as_int)
-        .filter(|value| (0..=0xff_ffff).contains(value))
-        .ok_or("This profile has no valid 24-bit base color.")?;
-    let [r, g, b, ..] = color.to_le_bytes();
-    let color = [r, g, b];
+    let color = unpack(
+        profile
+            .object_get("base_color")
+            .ok_or("Missing base color.")?,
+    )?;
     let Some(options) = profile.object_get("openrustygb") else {
-        return Ok(Lighting::solid(color));
+        return Ok(Lighting::solid(color).into());
     };
     let number = |key| options.object_get(key).and_then(Json::as_int);
     let light = Lighting {
@@ -259,6 +260,7 @@ fn read(dir: &Path, name: &str) -> Result<Lighting, String> {
                 .object_get("effect")
                 .and_then(Json::as_str)
                 .ok_or("Missing lighting effect.")?,
+            options.object_get("second_color").map(unpack).transpose()?,
         )?,
         brightness: number("brightness")
             .and_then(|n| n.try_into().ok())
@@ -270,7 +272,14 @@ fn read(dir: &Path, name: &str) -> Result<Lighting, String> {
     if !light.is_valid() {
         return Err("Lighting settings are outside the supported range.".into());
     }
-    Ok(light)
+    let mouse = options
+        .object_get(mouse::KEY)
+        .map(mouse::decode)
+        .transpose()?;
+    Ok(DeviceProfile {
+        lighting: light,
+        mouse,
+    })
 }
 
 #[cfg(test)]
@@ -281,7 +290,7 @@ mod tests {
     fn a_new_profile_round_trips_without_overwriting_an_existing_one() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("profiles");
-        assert!(names(&dir, MAX_ENTRIES).unwrap().is_empty());
+        assert_eq!(names(&dir, MAX_ENTRIES).unwrap(), Vec::<String>::new());
         assert!(!dir.exists());
         let name = "Studio 夕";
         let light = Lighting {
@@ -290,16 +299,16 @@ mod tests {
             period_ms: 3200,
             effect: Effect::Breathe,
         };
-        create(&dir, name, light).unwrap();
+        create(&dir, name, light.into()).unwrap();
         let file = dir.join(format!("{name}.json"));
         let original = fs::read(&file).unwrap();
         let json = decode_profile(&original).unwrap();
         assert_eq!(json.object_get("base_color"), Some(&Json::Int(0xab_34_12)));
-        assert!(create(&dir, name, Lighting::default()).is_err());
-        assert!(create(&dir, "STUDIO 夕", Lighting::default()).is_err());
+        assert!(create(&dir, name, Lighting::default().into()).is_err());
+        assert!(create(&dir, "STUDIO 夕", Lighting::default().into()).is_err());
         assert_eq!(fs::read(file).unwrap(), original);
         assert_eq!(names(&dir, MAX_ENTRIES).unwrap(), [name]);
-        assert_eq!(read(&dir, name).unwrap(), light);
+        assert_eq!(read(&dir, name).unwrap(), light.into());
         assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     }
 
@@ -310,9 +319,11 @@ mod tests {
         fs::write(&path, r#"{"profile_version":6,"base_color":255}"#).unwrap();
         assert_eq!(
             read(dir.path(), "example").unwrap(),
-            Lighting::solid([255, 0, 0])
+            Lighting::solid([255, 0, 0]).into()
         );
         for document in [
+            r#"{"profile_version":6,"base_color":1,"openrustygb":{"effect":"alternating","brightness":85,"period_ms":4000}}"#,
+            r#"{"profile_version":6,"base_color":1,"openrustygb":{"effect":"alternating","second_color":16777216,"brightness":85,"period_ms":4000}}"#,
             r#"{"profile_version":6,"base_color":255,"openrustygb":{"effect":"breathe","brightness":50,"period_ms":0}}"#,
             r#"{"profile_version":7,"base_color":0}"#,
             r#"{"profile_version":6,"base_color":1.0}"#,
@@ -350,7 +361,10 @@ mod tests {
             "a.json",
             &"a".repeat(65),
         ] {
-            assert!(create(&dir, name, Lighting::default()).is_err(), "{name}");
+            assert!(
+                create(&dir, name, Lighting::default().into()).is_err(),
+                "{name}"
+            );
             assert!(read(&dir, name).is_err(), "{name}");
         }
         assert!(!dir.exists());

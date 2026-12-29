@@ -189,7 +189,7 @@ fn assert_closed(stream: &mut TcpStream) {
 #[test]
 fn listed_controllers_fit_the_one_led_layout() {
     let controller = haste2_description();
-    assert!(controller.modes.is_empty());
+    assert_eq!(controller.modes.len(), 0);
     assert_eq!(controller.zone_names.len(), 1);
     assert_eq!(controller.led_names.len(), 1);
 }
@@ -351,7 +351,7 @@ fn discovery_refuses_every_change_and_reads_no_profiles() {
             server.respond(&v6, &request),
             [ack(0, id, Status::NotAllowed)]
         );
-        assert!(server.respond(&v5, &request).is_empty());
+        assert_eq!(server.respond(&v5, &request).len(), 0);
     }
     for request in [leds(0, COLOR), zone(0, COLOR), single(0, COLOR)] {
         assert_eq!(status(&server, &v6, &request), Status::NotAllowed as u32);
@@ -362,7 +362,7 @@ fn discovery_refuses_every_change_and_reads_no_profiles() {
             [ack(7, id, Status::Unsupported)]
         );
     }
-    assert!(server.notifications(&v6).is_empty());
+    assert_eq!(server.notifications(&v6).len(), 0);
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn flags_never_grant_local_authority() {
                 ack(0, wire::CLIENT_FLAGS, Status::Ok)
             ]
         );
-        assert!(server.respond(&negotiated(&server, 5), &asked).is_empty());
+        assert_eq!(server.respond(&negotiated(&server, 5), &asked).len(), 0);
     }
 }
 
@@ -400,14 +400,14 @@ fn hotplug_keeps_an_id_while_connected_and_never_reuses_it() {
     let updated = [packet(0, wire::DEVICE_LIST_UPDATED, Vec::new())];
 
     scan(&server, &[]);
-    assert!(server.notifications(&v6).is_empty());
+    assert_eq!(server.notifications(&v6).len(), 0);
 
     scan(&server, &[endpoint("first")]);
     assert_eq!(server.notifications(&v6), updated);
     assert_eq!(server.notifications(&v0), updated);
     assert_eq!(listed_ids(&server, &v6), [0; 4]);
     scan(&server, &[endpoint("first")]);
-    assert!(server.notifications(&v6).is_empty());
+    assert_eq!(server.notifications(&v6).len(), 0);
     assert_eq!(listed_ids(&server, &v6), [0; 4]);
 
     // A swap between two scans is a different controller.
@@ -419,15 +419,15 @@ fn hotplug_keeps_an_id_while_connected_and_never_reuses_it() {
 
     // An ambiguous match, a failed scan and an unplug all withdraw the wheel.
     scan(&server, &[endpoint("first"), endpoint("second")]);
-    assert!(listed_ids(&server, &v6).is_empty());
+    assert_eq!(listed_ids(&server, &v6).len(), 0);
     scan(&server, &[endpoint("second")]);
     assert_eq!(listed_ids(&server, &v6), [2, 0, 0, 0]);
     assert!(server.scan(|| Err::<Vec<_>, _>("failed")).is_err());
-    assert!(listed_ids(&server, &v6).is_empty());
+    assert_eq!(listed_ids(&server, &v6).len(), 0);
 
     // Missed changes coalesce into one notification.
     assert_eq!(server.notifications(&v6), updated);
-    assert!(server.notifications(&v6).is_empty());
+    assert_eq!(server.notifications(&v6).len(), 0);
 }
 
 #[test]
@@ -457,7 +457,7 @@ fn clients_that_announce_no_support_get_no_color_signals() {
     let client = server.join();
     server.respond(&client, &version_request(6));
     server.respond(&client, &leds(0, COLOR));
-    assert!(server.notifications(&client).is_empty());
+    assert_eq!(server.notifications(&client).len(), 0);
 }
 
 #[test]
@@ -475,7 +475,7 @@ fn virtual_colors_read_back_and_signal_every_v6_client() {
         assert_eq!(status(&server, &writer, &request), 0);
         assert_eq!(server.notifications(&writer), [color_signal(0, color)]);
         assert_eq!(server.notifications(&watcher), [color_signal(0, color)]);
-        assert!(server.notifications(&legacy).is_empty());
+        assert_eq!(server.notifications(&legacy).len(), 0);
     }
     let data = server.respond(&legacy, &controller_data_request(0, Some(4)));
     assert!(data[0].payload.ends_with(b"\x01\0\x03\0\0\xFF"));
@@ -486,7 +486,7 @@ fn virtual_colors_read_back_and_signal_every_v6_client() {
             .any(|text| text == b"Virtual Wheel")
     );
 
-    assert!(server.respond(&legacy, &leds(0, COLOR)).is_empty());
+    assert_eq!(server.respond(&legacy, &leds(0, COLOR)).len(), 0);
     assert_eq!(server.notifications(&watcher), [color_signal(0, COLOR)]);
     // Several updates before delivery become one with the latest color.
     server.respond(&writer, &leds(0, 7));
@@ -524,7 +524,7 @@ fn virtual_errors_follow_the_pinned_order_and_change_nothing() {
     // Upstream accepts this without a signal when there is no mode to select.
     let custom = packet(0, wire::SET_CUSTOM_MODE, Vec::new());
     assert_eq!(status(&server, &client, &custom), 0);
-    assert!(server.notifications(&client).is_empty());
+    assert_eq!(server.notifications(&client).len(), 0);
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn virtual_profiles_load_colors_but_are_never_written() {
         status(&server, &client, &invalid_utf8),
         Status::InvalidData as u32
     );
-    assert!(server.notifications(&client).is_empty());
+    assert_eq!(server.notifications(&client).len(), 0);
 
     assert_eq!(status(&server, &client, &load("Studio 夕\0")), 0);
     let changed = |name: &str| packet(0, 157, wire::c_string(name));
@@ -631,7 +631,7 @@ fn one_valid_command_uses_the_physical_preview_for_all_clients() {
                 Status::NotAllowed as u32
             );
             // The color is not retained by the device, so none is reported.
-            assert!(server.notifications(&client).is_empty());
+            assert_eq!(server.notifications(&client).len(), 0);
         }
         assert!(calls.try_recv().is_err());
     }

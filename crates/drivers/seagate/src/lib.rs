@@ -387,7 +387,7 @@ mod tests {
             apply(&mut bus, Mode::Direct, &colors[..5], false),
             Err(Error::Prepare(PrepareError::ColorCount(5)))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         let planned = plan(Mode::Spectrum, &colors, true).expect("spectrum");
         assert_eq!(planned.len(), LED_COUNT);

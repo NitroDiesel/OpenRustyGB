@@ -317,8 +317,10 @@ mod tests {
         );
         assert!(
             transaction.reports()[2].as_bytes()[1..]
-                .chunks_exact(4)
-                .all(|slot| slot == [0x81, 0, 0, 0])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|slot| *slot == [0x81, 0, 0, 0])
         );
     }
 

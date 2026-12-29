@@ -538,8 +538,8 @@ mod tests {
                 },
             ]
         );
-        assert!(led_color_transfers(2, color, 0).is_empty());
-        assert!(update_leds_transfers(&[], &[]).is_empty());
+        assert_eq!(led_color_transfers(2, color, 0), []);
+        assert_eq!(update_leds_transfers(&[], &[]), []);
         let both = update_leds_transfers(&[color, color], &[0x00, 0x02]);
         let all = all_colors_transfers(color, 0x00, 0x02);
         assert_ne!(both, all);
@@ -737,13 +737,13 @@ mod tests {
 
         let mut skipped = Bus::ok(0x05);
         assert!(apply_led_color(&mut skipped, SMBUS_ADDRESS, 2, color).is_ok());
-        assert!(skipped.ops.is_empty());
+        assert_eq!(skipped.ops, []);
 
         let mut bad_speed = Bus::ok(0);
         assert!(matches!(
             apply_mode(&mut bad_speed, SMBUS_ADDRESS, 0, 9).unwrap_err(),
             ApplyError::Prepare(PrepareError::Speed(9))
         ));
-        assert!(bad_speed.ops.is_empty());
+        assert_eq!(bad_speed.ops, []);
     }
 }

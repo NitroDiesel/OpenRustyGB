@@ -8,7 +8,7 @@ adaptive
 
 ## Stack
 
-Rust-native desktop application using `egui`/`eframe`, selected with the user's approval for Windows, Linux, and macOS.
+Rust-native desktop application using GPUI for Windows, Linux, and macOS.
 
 ## Users
 

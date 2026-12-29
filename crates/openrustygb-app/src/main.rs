@@ -6,7 +6,10 @@ mod december_linux;
 mod december_msi;
 mod desktop;
 mod effects;
+mod hardware;
+mod lighting;
 mod profiles;
+mod recognition;
 mod sdk_server;
 
 use std::env;
@@ -838,7 +841,7 @@ use openrustygb_driver_oks_keyboard::{
     mode_report as oks_mode_report,
 };
 use openrustygb_driver_palit_gpu::{
-    I2C_ADDRESS as PALIT_I2C_ADDRESS, LED_COUNT as PALIT_LED_COUNT, PciIds as PalitPciIds,
+    LED_COUNT as PALIT_LED_COUNT, PciIds as PalitPciIds, V2_ADDRESS as PALIT_V2_ADDRESS,
     direct_block as palit_direct_block, match_detector as match_palit,
 };
 use openrustygb_driver_patriot_viper::{
@@ -1310,37 +1313,66 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn print_all_commands() {
+    eprintln!("{}", profiles::MOUSE_USAGE);
     eprintln!(
         "  openrustygb --gui --smoke-test (open and close the desktop without hardware or profile access)"
     );
     eprintln!(
-        "Local commands:\n  openrustygb list-profiles\n  openrustygb save-color-profile NAME RRGGBB (new file only)\n  openrustygb save-lighting-profile NAME RRGGBB solid|breathe|spectrum BRIGHTNESS PERIOD_MS\n  openrustygb show-color-profile NAME\n  openrustygb show-lighting-profile NAME\n  openrustygb preview-profile --confirm-reversible-write NAME\n  openrustygb --server [--server-port PORT] [--virtual | --preview-once --confirm-reversible-write]\n    Localhost only. Default discovery refuses writes.\n    --virtual exposes saved profile names and colors to local clients without using hardware.\n    --preview-once allows the first local color request within 30 seconds to preview for three seconds."
+        "Local commands:\n  openrustygb list-profiles\n  openrustygb save-color-profile NAME RRGGBB (new file only)\n  openrustygb save-lighting-profile NAME RRGGBB solid|breathe|spectrum BRIGHTNESS PERIOD_MS\n  openrustygb save-lighting-profile NAME RRGGBB alternating RRGGBB BRIGHTNESS PERIOD_MS\n  openrustygb show-color-profile NAME\n  openrustygb show-lighting-profile NAME\n  openrustygb preview-profile --confirm-reversible-write NAME\n  openrustygb --server [--server-port PORT] [--virtual | --preview-once --confirm-reversible-write]\n    Localhost only. Default discovery refuses writes.\n    --virtual exposes saved profile names and colors to local clients without using hardware.\n    --preview-once allows the first local color request within 30 seconds to preview for three seconds."
     );
     eprintln!("{}", december_linux::USAGE);
     eprintln!("{}", december_audio::USAGE);
     eprintln!("{}", december_input::USAGE);
     eprintln!("{}", december_msi::USAGE);
     eprintln!("{}", effects::USAGE);
+    eprintln!("{}", hardware::USAGE);
+    eprintln!("{}", lighting::USAGE);
     for print in USAGE_PRINTERS {
         print();
     }
 }
 
+fn print_lighting_profile(name: &str) -> Result<(), Box<dyn Error>> {
+    let light = profiles::load_lighting(name)?;
+    let [r, g, b] = light.color;
+    let second = match light.effect {
+        openrustygb_domain::Effect::Alternating([r, g, b]) => {
+            format!(" #{r:02X}{g:02X}{b:02X}")
+        }
+        _ => String::new(),
+    };
+    println!(
+        "#{r:02X}{g:02X}{b:02X} {}{second} {}% {} ms",
+        profiles::effect_name(light.effect),
+        light.brightness,
+        light.period_ms
+    );
+    Ok(())
+}
+
+fn print_profiles() -> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    for name in profiles::list()? {
+        writeln!(stdout, "{name}")?;
+    }
+    stdout.flush()?;
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if let Some(result) = hardware::dispatch(args).or_else(|| lighting::dispatch(args)) {
+        return result;
+    }
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         print_all_commands();
         return Ok(());
     }
+    if let Some(result) = profiles::mouse_command(args) {
+        return result.map_err(Into::into);
+    }
     match args {
-        [command] if command == "list-profiles" => {
-            use std::io::Write;
-            let mut stdout = io::BufWriter::new(io::stdout().lock());
-            for name in profiles::list()? {
-                writeln!(stdout, "{name}")?;
-            }
-            stdout.flush()?;
-            return Ok(());
-        }
+        [command] if command == "list-profiles" => return print_profiles(),
         [command, name, color] if command == "save-color-profile" => {
             let Rgb8 { r, g, b } = parse_rgb(color)?;
             profiles::save(name, Lighting::solid([r, g, b]))?;
@@ -1352,15 +1384,29 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             println!("#{r:02X}{g:02X}{b:02X}");
             return Ok(());
         }
-        [command, name, color, effect, brightness, period]
-            if command == "save-lighting-profile" =>
-        {
+        [
+            command,
+            name,
+            color,
+            effect,
+            colors @ ..,
+            brightness,
+            period,
+        ] if command == "save-lighting-profile" => {
             let Rgb8 { r, g, b } = parse_rgb(color)?;
+            let second = match colors {
+                [] => None,
+                [other] => {
+                    let Rgb8 { r, g, b } = parse_rgb(other)?;
+                    Some([r, g, b])
+                }
+                _ => return Err("Too many lighting colors.".into()),
+            };
             profiles::save(
                 name,
                 Lighting {
                     color: [r, g, b],
-                    effect: profiles::effect(effect)?,
+                    effect: profiles::effect(effect, second)?,
                     brightness: brightness.parse()?,
                     period_ms: period.parse()?,
                 },
@@ -1369,14 +1415,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
         [command, name] if command == "show-lighting-profile" => {
-            let light = profiles::load_lighting(name)?;
-            let [r, g, b] = light.color;
-            println!(
-                "#{r:02X}{g:02X}{b:02X} {} {}% {} ms",
-                profiles::effect_name(light.effect),
-                light.brightness,
-                light.period_ms
-            );
+            print_lighting_profile(name)?;
             return Ok(());
         }
         [command, flag, name]
@@ -14095,8 +14134,7 @@ fn set_asrock_polychrome_direct(
         let colors = specs
             .iter()
             .find(|(zone, _)| *zone == device.zone_type)
-            .map(|(_, colors)| colors.clone())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |(_, colors)| colors.clone());
         zone_colors.push(colors);
     }
     asrock_poly_direct_reports(&discovery.devices, &zone_colors)?;
@@ -24716,15 +24754,16 @@ fn probe_palit() -> Result<(), Box<dyn Error>> {
         println!("No Palit GPU PCI candidate found.");
     }
     for (vendor, device, subvendor, subdevice) in found {
-        let name = match_palit(PalitPciIds {
+        let detector = match_palit(PalitPciIds {
             vendor,
             device,
             subsystem_vendor: subvendor,
             subsystem_device: subdevice,
         })
-        .map_or("Palit GPU", |detector| detector.name);
+        .ok_or("unrecognized Palit PCI identity")?;
         println!(
-            "Found {name} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {PALIT_I2C_ADDRESS:02X}"
+            "Found {} PCI {vendor:04X}:{device:04X} subsystem {subvendor:04X}:{subdevice:04X} I2C address {:02X}",
+            detector.name, detector.i2c_address
         );
     }
     println!(
@@ -24743,6 +24782,21 @@ fn set_palit(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
     let &[color] = colors else {
         return Err(format!("Palit Direct requires {PALIT_LED_COUNT} color").into());
     };
+    let (vendor, device, subsystem_vendor, subsystem_device) = found[0];
+    let card = match_palit(PalitPciIds {
+        vendor,
+        device,
+        subsystem_vendor,
+        subsystem_device,
+    })
+    .ok_or("unrecognized Palit PCI identity")?;
+    if card.i2c_address == PALIT_V2_ADDRESS {
+        let _plan = openrustygb_driver_palit_gpu::v2_direct(color);
+        return Err(
+            "Palit V2 requires SMBus port 1 byte writes. This command does not open an I2C bus"
+                .into(),
+        );
+    }
     let _packet = palit_direct_block(color);
     Err("Palit Direct is an SMBus port 1 block write; this command does not open an I2C bus".into())
 }
@@ -26688,6 +26742,1128 @@ fn dispatch_aorus_laptop_write(args: &[String]) -> Result<bool, Box<dyn Error>> 
         }
         _ => Ok(false),
     }
+}
+
+fn probe_cherry() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|e| match_cherry(e).map(|m| (e, m)))
+        .collect();
+    if exact.is_empty() {
+        println!("No exact supported Cherry keyboard endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name,
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed with enumeration only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn probe_das_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_das_keyboard(endpoint).map(|model| (endpoint, model)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported Das Keyboard RGB endpoint found.");
+    } else {
+        for (endpoint, model) in exact {
+            println!(
+                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                model.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!(
+        "Probe completed without opening a device, querying firmware, or writing a feature report."
+    );
+    Ok(())
+}
+
+/// Builds one Cougar 700K EVO mode command. `color` is `RRGGBB` or the literal `random`.
+fn cougar_keyboard_mode_command(
+    [mode, speed, brightness, direction, color]: [&str; 5],
+    save: bool,
+) -> Result<CougarKeyboardCommand, Box<dyn Error>> {
+    let random = color == "random";
+    Ok(CougarKeyboardCommand::Mode {
+        mode: parse_cougar_keyboard_mode(mode)?,
+        speed: parse_u8_decimal(speed, "speed")?,
+        brightness: parse_u8_decimal(brightness, "brightness")?,
+        direction: parse_cougar_keyboard_direction(direction)?,
+        color: if random {
+            Rgb8::BLACK
+        } else {
+            parse_rgb(color)?
+        },
+        random,
+        save,
+    })
+}
+
+fn dispatch_cougar_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-cougar-keyboard-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != COUGAR_KEYBOARD_LED_COUNT {
+                return Err(format!(
+                    "Cougar 700K EVO requires {COUGAR_KEYBOARD_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_cougar_keyboard(CougarKeyboardCommand::Direct(colors))?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            speed,
+            brightness,
+            direction,
+            color,
+        ] if command == "set-cougar-keyboard-mode"
+            && confirmation == "--confirm-reversible-write" =>
+        {
+            set_cougar_keyboard(cougar_keyboard_mode_command(
+                [mode, speed, brightness, direction, color],
+                false,
+            )?)?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            speed,
+            brightness,
+            direction,
+            color,
+        ] if command == "save-cougar-keyboard-mode"
+            && confirmation == "--confirm-persistent-write" =>
+        {
+            set_cougar_keyboard(cougar_keyboard_mode_command(
+                [mode, speed, brightness, direction, color],
+                true,
+            )?)?;
+            Ok(true)
+        }
+        [command, confirmation, brightness, bottom, wheel, logo]
+            if command == "set-cougar-revenger-direct"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_cougar_revenger(CougarRevengerCommand::Direct {
+                colors: [parse_rgb(bottom)?, parse_rgb(wheel)?, parse_rgb(logo)?],
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation]
+            if command == "set-cougar-revenger-off"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            set_cougar_revenger(CougarRevengerCommand::Off)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-cougar-revenger-mode"
+                && confirmation == "--confirm-reversible-write" =>
+        {
+            let parsed = parse_rgb_colors(colors)?;
+            let colors: [Rgb8; 7] = parsed.try_into().map_err(|values: Vec<Rgb8>| {
+                format!(
+                    "Cougar Revenger ST effect requires 7 colors, got {}",
+                    values.len()
+                )
+            })?;
+            set_cougar_revenger(CougarRevengerCommand::Mode {
+                mode: parse_cougar_revenger_mode(mode)?,
+                colors,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn probe_cougar() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_cougar(endpoint).map(|device| (endpoint, device)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported Cougar lighting endpoint found.");
+    } else {
+        for (endpoint, device) in exact {
+            let name = match device {
+                CougarDevice::Keyboard700kEvo => "Cougar 700K EVO Gaming Keyboard",
+                CougarDevice::RevengerSt => "Cougar Revenger ST",
+            };
+            println!(
+                "Found {name}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe completed without opening a device or writing a report.");
+    Ok(())
+}
+
+fn probe_witmod_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_witmod(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No Witmod keyboard interface-2 endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Witmod shared lighting endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+        println!(
+            "GK8110 vs GK8120 requires the native 0x0D device-info exchange; the probe intentionally does not open the device or send that request."
+        );
+    }
+    println!(
+        "Probe completed with HID metadata only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn parse_witmod_mode(value: &str) -> Result<WitmodMode, Box<dyn Error>> {
+    Ok(match value {
+        "static" => WitmodMode::Static,
+        "wave" => WitmodMode::Wave,
+        "breathing" => WitmodMode::Breathing,
+        "radar" => WitmodMode::Radar,
+        "star" => WitmodMode::StarInteractive,
+        "line" => WitmodMode::LineInteractive,
+        "ripple" => WitmodMode::RippleInteractive,
+        "stars" => WitmodMode::Stars,
+        "cross" => WitmodMode::CrossInteractive,
+        "horizontal-bars" => WitmodMode::HorizontalBarsInteractive,
+        "ripple-random" => WitmodMode::RippleRandom,
+        "running-line" => WitmodMode::RunningLine,
+        "fireworks" => WitmodMode::FireworksInteractive,
+        _ => return Err(format!("unsupported Witmod mode: {value}").into()),
+    })
+}
+
+fn parse_witmod_direction(value: &str) -> Result<WitmodDirection, Box<dyn Error>> {
+    Ok(match value {
+        "left" => WitmodDirection::Left,
+        "right" => WitmodDirection::Right,
+        "up" => WitmodDirection::Up,
+        "down" => WitmodDirection::Down,
+        "horizontal" => WitmodDirection::Horizontal,
+        "vertical" => WitmodDirection::Vertical,
+        _ => return Err(format!("unsupported Witmod direction: {value}").into()),
+    })
+}
+
+#[derive(Clone, Debug)]
+enum WitmodCommand {
+    Direct(Vec<Rgb8>),
+    Mode {
+        mode: WitmodMode,
+        brightness: u8,
+        speed: u8,
+        direction: WitmodDirection,
+        colors: WitmodModeColors,
+    },
+}
+
+#[derive(Debug)]
+struct WitmodBackend {
+    output: HidOutput<WITMOD_REPORT_LEN>,
+    model: WitmodModel,
+}
+
+#[derive(Debug)]
+struct WitmodBackendError(String);
+
+impl fmt::Display for WitmodBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for WitmodBackendError {}
+
+impl ControllerBackend for WitmodBackend {
+    type Barrier = WitmodCommand;
+    type Error = WitmodBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        WitmodDirectTransaction::new(self.model, &vec![color; self.model.led_count()])
+            .map_err(|error| WitmodBackendError(error.to_string()))?
+            .apply(&mut self.output)
+            .map_err(|error| WitmodBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            WitmodCommand::Direct(colors) => WitmodDirectTransaction::new(self.model, &colors)
+                .map_err(|error| WitmodBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| WitmodBackendError(error.to_string())),
+            WitmodCommand::Mode {
+                mode,
+                brightness,
+                speed,
+                direction,
+                colors,
+            } => WitmodModeTransaction::new(mode, brightness, speed, direction, colors)
+                .map_err(|error| WitmodBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| WitmodBackendError(error.to_string())),
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn find_witmod_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_witmod);
+    let endpoint = exact.next().ok_or("Witmod keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err("more than one Witmod keyboard endpoint found; refusing to choose".into());
+    }
+    Ok(endpoint)
+}
+
+fn set_witmod(command: WitmodCommand) -> Result<(), Box<dyn Error>> {
+    match &command {
+        WitmodCommand::Direct(colors) => {
+            if colors.len() != WITMOD_TKL_LED_COUNT && colors.len() != WITMOD_FULL_LED_COUNT {
+                return Err(format!(
+                    "Witmod Direct requires either {WITMOD_TKL_LED_COUNT} TKL colors or {WITMOD_FULL_LED_COUNT} full-size colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+        }
+        WitmodCommand::Mode {
+            mode,
+            brightness,
+            speed,
+            direction,
+            colors,
+        } => {
+            WitmodModeTransaction::new(*mode, *brightness, *speed, *direction, *colors)?;
+        }
+    }
+    let endpoint = find_witmod_endpoint()?;
+    let mut output = HidOutput::<WITMOD_REPORT_LEN>::open_matching(&endpoint, WITMOD_MATCH)?;
+    let info = query_witmod_info(&mut output)?;
+    if let WitmodCommand::Direct(colors) = &command {
+        WitmodDirectTransaction::new(info.model, colors)?;
+    }
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(97).expect("ninety-seven is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(
+        target,
+        WitmodBackend {
+            output,
+            model: info.model,
+        },
+        4,
+    )?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("Witmod command was unexpectedly superseded".into())
+        }
+    }
+}
+
+fn dispatch_witmod_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-witmod-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            set_witmod(WitmodCommand::Direct(parse_rgb_colors(colors)?))?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            foreground,
+            background,
+        ] if command == "set-witmod-mode" && confirmation == "--confirm-reversible-write" => {
+            set_witmod(WitmodCommand::Mode {
+                mode: parse_witmod_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction: parse_witmod_direction(direction)?,
+                colors: WitmodModeColors::Fixed {
+                    foreground: parse_rgb(foreground)?,
+                    background: parse_rgb(background)?,
+                },
+            })?;
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            random,
+        ] if command == "set-witmod-mode"
+            && confirmation == "--confirm-reversible-write"
+            && random == "random" =>
+        {
+            set_witmod(WitmodCommand::Mode {
+                mode: parse_witmod_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction: parse_witmod_direction(direction)?,
+                colors: WitmodModeColors::Random {
+                    foreground: Rgb8::new(255, 255, 255),
+                },
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_witmod_usage() {
+    eprintln!(
+        "  openrustygb probe-witmod-keyboard\n  \
+         openrustygb set-witmod-direct --confirm-reversible-write <87-or-104-RRGGBB-colors>\n  \
+         openrustygb set-witmod-mode --confirm-reversible-write <static|wave|breathing|radar|star|line|ripple|stars|cross|horizontal-bars|ripple-random|running-line|fireworks> <brightness-0-4> <speed-0-4> <left|right|up|down|horizontal|vertical> <foreground-RRGGBB> <background-RRGGBB>\n  \
+         openrustygb set-witmod-mode --confirm-reversible-write <mode> <brightness-0-4> <speed-0-4> <direction> random"
+    );
+}
+
+fn probe_asus_legacy_usb() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter_map(|endpoint| match_asus_legacy(endpoint).map(|device| (endpoint, device)))
+        .collect();
+    if exact.is_empty() {
+        println!("No supported ASUS legacy USB lighting endpoint found.");
+    } else {
+        for (endpoint, device) in exact {
+            println!(
+                "Found {}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, release {:04X}",
+                device.name(),
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage,
+                endpoint.release_number
+            );
+        }
+    }
+    println!(
+        "Probe completed with HID metadata only; no device was opened and no report was written."
+    );
+    Ok(())
+}
+
+fn parse_asus_cerberus_mode(value: &str) -> Result<AsusCerberusMode, Box<dyn Error>> {
+    Ok(match value {
+        "static" => AsusCerberusMode::Static,
+        "breathing" => AsusCerberusMode::Breathing,
+        "reactive" => AsusCerberusMode::Reactive,
+        "explosion" => AsusCerberusMode::Explosion,
+        "spectrum-cycle" => AsusCerberusMode::SpectrumCycle,
+        "rainbow-wave" => AsusCerberusMode::RainbowWave,
+        "custom" => AsusCerberusMode::Custom,
+        _ => return Err(format!("unsupported ASUS Cerberus mode: {value}").into()),
+    })
+}
+
+fn parse_asus_cerberus_direction(value: &str) -> Result<AsusCerberusDirection, Box<dyn Error>> {
+    Ok(match value {
+        "vertical" => AsusCerberusDirection::Vertical,
+        "horizontal" => AsusCerberusDirection::Horizontal,
+        "left" => AsusCerberusDirection::Left,
+        "right" => AsusCerberusDirection::Right,
+        _ => return Err(format!("unsupported ASUS Cerberus direction: {value}").into()),
+    })
+}
+
+fn parse_asus_sagaris_mode(value: &str) -> Result<AsusSagarisMode, Box<dyn Error>> {
+    Ok(match value {
+        "off" => AsusSagarisMode::Off,
+        "static" => AsusSagarisMode::Static,
+        "spiral" => AsusSagarisMode::Spiral,
+        "custom" => AsusSagarisMode::Custom,
+        "breathing" => AsusSagarisMode::Breathing,
+        "reactive" => AsusSagarisMode::Reactive,
+        "starry-night" => AsusSagarisMode::StarryNight,
+        "laser" => AsusSagarisMode::Laser,
+        _ => return Err(format!("unsupported ASUS Sagaris mode: {value}").into()),
+    })
+}
+
+#[derive(Clone, Debug)]
+enum AsusCerberusCommand {
+    Mode {
+        mode: AsusCerberusMode,
+        color: Rgb8,
+        direction: AsusCerberusDirection,
+        brightness: u8,
+    },
+    Custom {
+        brightness: u8,
+        colors: Vec<Rgb8>,
+    },
+}
+
+#[derive(Debug)]
+struct AsusCerberusBackend {
+    output: HidOutput<ASUS_CERBERUS_REPORT_LEN>,
+}
+
+#[derive(Debug)]
+struct AsusLegacyBackendError(String);
+
+impl fmt::Display for AsusLegacyBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for AsusLegacyBackendError {}
+
+impl AsusCerberusBackend {
+    fn initialize(mut output: HidOutput<ASUS_CERBERUS_REPORT_LEN>) -> Result<Self, Box<dyn Error>> {
+        CerberusInitialization::default().apply(&mut output)?;
+        Ok(Self { output })
+    }
+}
+
+impl ControllerBackend for AsusCerberusBackend {
+    type Barrier = AsusCerberusCommand;
+    type Error = AsusLegacyBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        CerberusModeTransaction::new(
+            AsusCerberusMode::Static,
+            color,
+            AsusCerberusDirection::Vertical,
+            4,
+        )
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+        .apply(&mut self.output)
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        match command {
+            AsusCerberusCommand::Mode {
+                mode,
+                color,
+                direction,
+                brightness,
+            } => CerberusModeTransaction::new(mode, color, direction, brightness)
+                .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| AsusLegacyBackendError(error.to_string())),
+            AsusCerberusCommand::Custom { brightness, colors } => {
+                CerberusModeTransaction::new(
+                    AsusCerberusMode::Custom,
+                    Rgb8::BLACK,
+                    AsusCerberusDirection::Left,
+                    brightness,
+                )
+                .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+                .apply(&mut self.output)
+                .map_err(|error| AsusLegacyBackendError(error.to_string()))?;
+                CerberusCustomColors::new(&colors)
+                    .map_err(|error| AsusLegacyBackendError(error.to_string()))?
+                    .apply(&mut self.output)
+                    .map_err(|error| AsusLegacyBackendError(error.to_string()))
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn find_asus_legacy_endpoint(
+    expected: AsusLegacyDevice,
+) -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter(|endpoint| match_asus_legacy(endpoint) == Some(expected));
+    let endpoint = exact
+        .next()
+        .ok_or_else(|| format!("{} endpoint not found", expected.name()))?;
+    if exact.next().is_some() {
+        return Err(format!(
+            "more than one {} endpoint found; refusing to choose",
+            expected.name()
+        )
+        .into());
+    }
+    Ok(endpoint)
+}
+
+fn set_asus_cerberus(command: AsusCerberusCommand) -> Result<(), Box<dyn Error>> {
+    match &command {
+        AsusCerberusCommand::Mode {
+            mode,
+            color,
+            direction,
+            brightness,
+        } => {
+            CerberusModeTransaction::new(*mode, *color, *direction, *brightness)?;
+        }
+        AsusCerberusCommand::Custom { brightness, colors } => {
+            CerberusModeTransaction::new(
+                AsusCerberusMode::Custom,
+                Rgb8::BLACK,
+                AsusCerberusDirection::Left,
+                *brightness,
+            )?;
+            CerberusCustomColors::new(colors)?;
+        }
+    }
+    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::CerberusMech)?;
+    let output = HidOutput::<ASUS_CERBERUS_REPORT_LEN>::open_matching(
+        &endpoint,
+        AsusLegacyDevice::CerberusMech.matcher(),
+    )?;
+    let backend = AsusCerberusBackend::initialize(output)?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(93).expect("ninety-three is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, backend, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("ASUS Cerberus command was unexpectedly superseded".into())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AsusSagarisCommand {
+    mode: AsusSagarisMode,
+    brightness: u8,
+    speed: u8,
+    colors: Vec<Rgb8>,
+    mode_changed: bool,
+}
+
+#[derive(Debug)]
+struct AsusSagarisBackend {
+    output: HidOutput<ASUS_SAGARIS_REPORT_LEN>,
+}
+
+impl ControllerBackend for AsusSagarisBackend {
+    type Barrier = AsusSagarisCommand;
+    type Error = AsusLegacyBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        SagarisModeTransaction::new(AsusSagarisMode::Static, 3, 0, &[color], false)
+            .map_err(|error| AsusLegacyBackendError(error.into()))?
+            .apply(&mut self.output)
+            .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        SagarisModeTransaction::new(
+            command.mode,
+            command.brightness,
+            command.speed,
+            &command.colors,
+            command.mode_changed,
+        )
+        .map_err(|error| AsusLegacyBackendError(error.into()))?
+        .apply(&mut self.output)
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn set_asus_sagaris(command: AsusSagarisCommand) -> Result<(), Box<dyn Error>> {
+    SagarisModeTransaction::new(
+        command.mode,
+        command.brightness,
+        command.speed,
+        &command.colors,
+        command.mode_changed,
+    )?;
+    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::SagarisGk1100)?;
+    let output = HidOutput::<ASUS_SAGARIS_REPORT_LEN>::open_matching(
+        &endpoint,
+        AsusLegacyDevice::SagarisGk1100.matcher(),
+    )?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(94).expect("ninety-four is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, AsusSagarisBackend { output }, 4)?;
+    let outcome = actor.submit_barrier(target, command)?.wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("ASUS Sagaris command was unexpectedly superseded".into())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AsusStrixCommand(AsusStrixMode);
+
+#[derive(Debug)]
+struct AsusStrixBackend {
+    output: HidOutput<ASUS_STRIX_REPORT_LEN>,
+}
+
+impl ControllerBackend for AsusStrixBackend {
+    type Barrier = AsusStrixCommand;
+    type Error = AsusLegacyBackendError;
+
+    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
+        StrixModeTransaction::new(if color == Rgb8::BLACK {
+            AsusStrixMode::Off
+        } else {
+            AsusStrixMode::On
+        })
+        .apply(&mut self.output)
+        .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
+        StrixModeTransaction::new(command.0)
+            .apply(&mut self.output)
+            .map_err(|error| AsusLegacyBackendError(error.to_string()))
+    }
+
+    fn shutdown(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn set_asus_strix(mode: AsusStrixMode) -> Result<(), Box<dyn Error>> {
+    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::RogStrixClaw)?;
+    let output = HidOutput::<ASUS_STRIX_REPORT_LEN>::open_matching(
+        &endpoint,
+        AsusLegacyDevice::RogStrixClaw.matcher(),
+    )?;
+    let target = ControllerRef {
+        id: ControllerId::new(NonZeroU64::new(95).expect("ninety-five is non-zero")),
+        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
+    };
+    let actor = ControllerActor::start(target, AsusStrixBackend { output }, 4)?;
+    let outcome = actor
+        .submit_barrier(target, AsusStrixCommand(mode))?
+        .wait()?;
+    actor.shutdown()?;
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        CommandOutcome::Failed { error, .. } => Err(error.into()),
+        CommandOutcome::Superseded { .. } => {
+            Err("ASUS Strix Claw command was unexpectedly superseded".into())
+        }
+    }
+}
+
+fn dispatch_asus_legacy_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, mode, brightness, direction, color]
+            if command == "set-asus-cerberus-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asus_cerberus(AsusCerberusCommand::Mode {
+                mode: parse_asus_cerberus_mode(mode)?,
+                color: parse_rgb(color)?,
+                direction: parse_asus_cerberus_direction(direction)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, brightness, colors @ ..]
+            if command == "set-asus-cerberus-custom"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            if colors.len() != ASUS_CERBERUS_LED_COUNT {
+                return Err(format!(
+                    "ASUS Cerberus Custom requires {ASUS_CERBERUS_LED_COUNT} colors, got {}",
+                    colors.len()
+                )
+                .into());
+            }
+            set_asus_cerberus(AsusCerberusCommand::Custom {
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                colors,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed]
+            if command == "set-asus-sagaris-mode"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asus_sagaris(AsusSagarisCommand {
+                mode: parse_asus_sagaris_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                colors: Vec::new(),
+                mode_changed: true,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, colors @ ..]
+            if command == "set-asus-sagaris-settings"
+                && confirmation == "--confirm-persistent-write" =>
+        {
+            set_asus_sagaris(AsusSagarisCommand {
+                mode: parse_asus_sagaris_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                colors: parse_rgb_colors(colors)?,
+                mode_changed: false,
+            })?;
+            Ok(true)
+        }
+        [command, confirmation, mode]
+            if command == "set-asus-strix-claw" && confirmation == "--confirm-persistent-write" =>
+        {
+            let mode = match mode.as_str() {
+                "off" => AsusStrixMode::Off,
+                "on" => AsusStrixMode::On,
+                _ => return Err("ASUS Strix Claw mode must be on or off".into()),
+            };
+            set_asus_strix(mode)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_asus_legacy_usage() {
+    eprintln!(
+        "  openrustygb probe-asus-legacy-usb\n  \
+         openrustygb set-asus-cerberus-mode --confirm-persistent-write <static|breathing|reactive|explosion|spectrum-cycle|rainbow-wave> <brightness-0-4> <vertical|horizontal|left|right> RRGGBB\n  \
+         openrustygb set-asus-cerberus-custom --confirm-persistent-write <brightness-0-4> <105-RRGGBB-colors>\n  \
+         openrustygb set-asus-sagaris-mode --confirm-persistent-write <off|static|spiral|custom|breathing|reactive|starry-night|laser> <brightness-0-3> <speed-0-3>\n  \
+         openrustygb set-asus-sagaris-settings --confirm-persistent-write <mode> <brightness-0-3> <speed-0-3> <mode-colors>\n  \
+         openrustygb set-asus-strix-claw --confirm-persistent-write <off|on>"
+    );
+}
+
+fn parse_cherry_mode(value: &str) -> Result<CherryMode, Box<dyn Error>> {
+    Ok(match value {
+        "wave" => CherryMode::Wave,
+        "spectrum" => CherryMode::Spectrum,
+        "breathing" => CherryMode::Breathing,
+        "static" => CherryMode::Static,
+        "radar" => CherryMode::Radar,
+        "vortex" => CherryMode::Vortex,
+        "fire" => CherryMode::Fire,
+        "stars" => CherryMode::Stars,
+        "custom" => CherryMode::Custom,
+        "rolling" => CherryMode::Rolling,
+        "rain" => CherryMode::Rain,
+        "curve" => CherryMode::Curve,
+        "wave-mid" => CherryMode::WaveMid,
+        "scan" => CherryMode::Scan,
+        "radiation" => CherryMode::Radiation,
+        "ripples" => CherryMode::Ripples,
+        "single-key" => CherryMode::SingleKey,
+        _ => return Err(format!("unknown Cherry mode {value}").into()),
+    })
+}
+
+fn find_cherry_endpoint() -> Result<
+    (
+        openrustygb_driver_api::HidEndpointInfo,
+        openrustygb_driver_cherry_keyboard::CherryModel,
+    ),
+    Box<dyn Error>,
+> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints
+        .into_iter()
+        .filter_map(|endpoint| match_cherry(&endpoint).map(|model| (endpoint, model)));
+    let found = exact
+        .next()
+        .ok_or("exact supported Cherry keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one supported Cherry keyboard endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(found)
+}
+
+fn set_cherry_custom(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
+    if colors.len() != CHERRY_LED_COUNT {
+        return Err(format!(
+            "Cherry custom mode requires {CHERRY_LED_COUNT} colors, got {}",
+            colors.len()
+        )
+        .into());
+    }
+    let (endpoint, model) = find_cherry_endpoint()?;
+    let mut io =
+        HidOutput::<CHERRY_REPORT_LEN>::open_matching(&endpoint, cherry_matcher(model.product_id))?;
+    apply_cherry_colors(&mut io, colors)?;
+    println!("Applied one guarded persistent Cherry custom-color transaction.");
+    Ok(())
+}
+
+fn set_cherry_mode(settings: CherryModeSettings) -> Result<(), Box<dyn Error>> {
+    let (endpoint, model) = find_cherry_endpoint()?;
+    if !cherry_supports_mode(model, settings.mode) {
+        return Err(format!(
+            "{} does not expose the requested unofficial Cherry mode",
+            model.name
+        )
+        .into());
+    }
+    let mut io =
+        HidOutput::<CHERRY_REPORT_LEN>::open_matching(&endpoint, cherry_matcher(model.product_id))?;
+    apply_cherry_mode(&mut io, settings)?;
+    println!("Applied one guarded persistent Cherry hardware-mode transaction.");
+    Ok(())
+}
+
+fn dispatch_cherry_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-cherry-custom" && confirmation == "--confirm-persistent-write" =>
+        {
+            set_cherry_custom(&parse_rgb_colors(colors)?)?;
+            Ok(true)
+        }
+        [command, confirmation, mode, brightness, speed, color]
+            if command == "set-cherry-mode" && confirmation == "--confirm-persistent-write" =>
+        {
+            let (random, color) = if color == "random" {
+                (true, Rgb8 { r: 0, g: 0, b: 0 })
+            } else {
+                (false, parse_rgb(color)?)
+            };
+            set_cherry_mode(CherryModeSettings {
+                mode: parse_cherry_mode(mode)?,
+                brightness: parse_u8_decimal(brightness, "brightness")?,
+                speed: parse_u8_decimal(speed, "speed")?,
+                direction: 0,
+                random,
+                color,
+            })?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn print_cherry_usage() {
+    eprintln!(
+        "  openrustygb probe-cherry-keyboard\n  openrustygb set-cherry-custom --confirm-persistent-write <126-RRGGBB-colors>\n  openrustygb set-cherry-mode --confirm-persistent-write <mode> <brightness-0-4> <speed-0-4> <random|RRGGBB>"
+    );
+}
+
+fn probe_winbond_keyboard() -> Result<(), Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| matches_winbond(endpoint))
+        .collect();
+    if exact.is_empty() {
+        println!("No Winbond Gaming Keyboard lighting endpoint found.");
+    } else {
+        for endpoint in exact {
+            println!(
+                "Found Winbond Gaming Keyboard lighting endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
+                endpoint.vendor_id,
+                endpoint.product_id,
+                endpoint.interface_number,
+                endpoint.usage_page,
+                endpoint.usage
+            );
+        }
+    }
+    println!("Probe is enumeration-only; it did not open the device or write hardware state.");
+    Ok(())
+}
+
+fn parse_winbond_mode(input: &str) -> Result<WinbondMode, Box<dyn Error>> {
+    Ok(match input {
+        "static" => WinbondMode::Static,
+        "breathing" => WinbondMode::Breathing,
+        "wave" => WinbondMode::Wave,
+        "neon" => WinbondMode::Neon,
+        "snake" => WinbondMode::Snake,
+        "reactive" => WinbondMode::Reactive,
+        "aurora" => WinbondMode::Aurora,
+        "ripple" => WinbondMode::Ripple,
+        "direct" => WinbondMode::Direct,
+        _ => return Err(format!("unsupported Winbond mode: {input}").into()),
+    })
+}
+
+fn parse_winbond_direction(input: &str) -> Result<WinbondDirection, Box<dyn Error>> {
+    Ok(match input {
+        "left" => WinbondDirection::Left,
+        "right" => WinbondDirection::Right,
+        "up" => WinbondDirection::Up,
+        "down" => WinbondDirection::Down,
+        "horizontal" => WinbondDirection::Horizontal,
+        "vertical" => WinbondDirection::Vertical,
+        _ => return Err(format!("unsupported Winbond direction: {input}").into()),
+    })
+}
+
+fn find_winbond() -> Result<HidEndpointInfo, Box<dyn Error>> {
+    let endpoints = HidInventory::enumerate()?;
+    let mut exact = endpoints.into_iter().filter(matches_winbond);
+    let endpoint = exact
+        .next()
+        .ok_or("Winbond Gaming Keyboard endpoint not found")?;
+    if exact.next().is_some() {
+        return Err(
+            "more than one Winbond Gaming Keyboard endpoint found; refusing to choose".into(),
+        );
+    }
+    Ok(endpoint)
+}
+
+fn dispatch_winbond_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    match args {
+        [command, confirmation, colors @ ..]
+            if command == "set-winbond-direct" && confirmation == "--confirm-reversible-write" =>
+        {
+            let colors = parse_rgb_colors(colors)?;
+            let endpoint = find_winbond()?;
+            let model = if endpoint
+                .product
+                .as_deref()
+                .is_some_and(|name| name.contains("TKL"))
+            {
+                WinbondModel::Tkl
+            } else {
+                WinbondModel::Full
+            };
+            let transaction = WinbondDirectTransaction::new(model, &colors)?;
+            let mut output =
+                HidOutput::<WINBOND_REPORT_LEN>::open_matching(&endpoint, WINBOND_MATCH)?;
+            let _info = query_winbond_info(&mut output)?;
+            transaction.apply(&mut output)?;
+            println!("Applied one explicitly confirmed reversible Winbond Direct transaction.");
+            Ok(true)
+        }
+        [
+            command,
+            confirmation,
+            mode,
+            brightness,
+            speed,
+            direction,
+            foreground,
+            background,
+        ] if command == "set-winbond-mode" && confirmation == "--confirm-reversible-write" => {
+            let mode = parse_winbond_mode(mode)?;
+            let direction = parse_winbond_direction(direction)?;
+            let transaction = WinbondModeTransaction::new(
+                mode,
+                parse_u8_decimal(brightness, "brightness")?,
+                parse_u8_decimal(speed, "speed")?,
+                direction,
+                WinbondModeColors::Fixed {
+                    foreground: parse_rgb(foreground)?,
+                    background: parse_rgb(background)?,
+                },
+            )?;
+            let endpoint = find_winbond()?;
+            let mut output =
+                HidOutput::<WINBOND_REPORT_LEN>::open_matching(&endpoint, WINBOND_MATCH)?;
+            transaction.apply(&mut output)?;
+            println!(
+                "Applied one explicitly confirmed reversible Winbond hardware-mode transaction."
+            );
+            Ok(true)
+        }
+        [command, ..] if command == "set-winbond-direct" => Err(
+            "set-winbond-direct requires --confirm-reversible-write before any hardware open/write"
+                .into(),
+        ),
+        [command, ..] if command == "set-winbond-mode" => Err(
+            "set-winbond-mode requires --confirm-reversible-write before any hardware open/write"
+                .into(),
+        ),
+        _ => Ok(false),
+    }
+}
+
+fn print_winbond_usage() {
+    eprintln!(
+        "  openrustygb probe-winbond-keyboard\n  openrustygb set-winbond-direct --confirm-reversible-write <87-or-104-RRGGBB-colors>\n  openrustygb set-winbond-mode --confirm-reversible-write <static|breathing|wave|neon|snake|reactive|aurora|ripple|direct> <brightness-0-4> <speed-0-4> <left|right|up|down|horizontal|vertical> <foreground-RRGGBB> <background-RRGGBB>"
+    );
 }
 
 #[cfg(test)]
@@ -29399,1126 +30575,4 @@ HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS
             Some("Raider A18 HX A9WJG")
         );
     }
-}
-
-fn probe_cherry() -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let exact: Vec<_> = endpoints
-        .iter()
-        .filter_map(|e| match_cherry(e).map(|m| (e, m)))
-        .collect();
-    if exact.is_empty() {
-        println!("No exact supported Cherry keyboard endpoint found.");
-    } else {
-        for (endpoint, model) in exact {
-            println!(
-                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
-                model.name,
-                endpoint.vendor_id,
-                endpoint.product_id,
-                endpoint.interface_number,
-                endpoint.usage_page,
-                endpoint.usage
-            );
-        }
-    }
-    println!(
-        "Probe completed with enumeration only; no device was opened and no report was written."
-    );
-    Ok(())
-}
-
-fn probe_das_keyboard() -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let exact: Vec<_> = endpoints
-        .iter()
-        .filter_map(|endpoint| match_das_keyboard(endpoint).map(|model| (endpoint, model)))
-        .collect();
-    if exact.is_empty() {
-        println!("No supported Das Keyboard RGB endpoint found.");
-    } else {
-        for (endpoint, model) in exact {
-            println!(
-                "Found {} endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
-                model.name(),
-                endpoint.vendor_id,
-                endpoint.product_id,
-                endpoint.interface_number,
-                endpoint.usage_page,
-                endpoint.usage
-            );
-        }
-    }
-    println!(
-        "Probe completed without opening a device, querying firmware, or writing a feature report."
-    );
-    Ok(())
-}
-
-/// Builds one Cougar 700K EVO mode command. `color` is `RRGGBB` or the literal `random`.
-fn cougar_keyboard_mode_command(
-    [mode, speed, brightness, direction, color]: [&str; 5],
-    save: bool,
-) -> Result<CougarKeyboardCommand, Box<dyn Error>> {
-    let random = color == "random";
-    Ok(CougarKeyboardCommand::Mode {
-        mode: parse_cougar_keyboard_mode(mode)?,
-        speed: parse_u8_decimal(speed, "speed")?,
-        brightness: parse_u8_decimal(brightness, "brightness")?,
-        direction: parse_cougar_keyboard_direction(direction)?,
-        color: if random {
-            Rgb8::BLACK
-        } else {
-            parse_rgb(color)?
-        },
-        random,
-        save,
-    })
-}
-
-fn dispatch_cougar_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    match args {
-        [command, confirmation, colors @ ..]
-            if command == "set-cougar-keyboard-direct"
-                && confirmation == "--confirm-reversible-write" =>
-        {
-            let colors = parse_rgb_colors(colors)?;
-            if colors.len() != COUGAR_KEYBOARD_LED_COUNT {
-                return Err(format!(
-                    "Cougar 700K EVO requires {COUGAR_KEYBOARD_LED_COUNT} colors, got {}",
-                    colors.len()
-                )
-                .into());
-            }
-            set_cougar_keyboard(CougarKeyboardCommand::Direct(colors))?;
-            Ok(true)
-        }
-        [
-            command,
-            confirmation,
-            mode,
-            speed,
-            brightness,
-            direction,
-            color,
-        ] if command == "set-cougar-keyboard-mode"
-            && confirmation == "--confirm-reversible-write" =>
-        {
-            set_cougar_keyboard(cougar_keyboard_mode_command(
-                [mode, speed, brightness, direction, color],
-                false,
-            )?)?;
-            Ok(true)
-        }
-        [
-            command,
-            confirmation,
-            mode,
-            speed,
-            brightness,
-            direction,
-            color,
-        ] if command == "save-cougar-keyboard-mode"
-            && confirmation == "--confirm-persistent-write" =>
-        {
-            set_cougar_keyboard(cougar_keyboard_mode_command(
-                [mode, speed, brightness, direction, color],
-                true,
-            )?)?;
-            Ok(true)
-        }
-        [command, confirmation, brightness, bottom, wheel, logo]
-            if command == "set-cougar-revenger-direct"
-                && confirmation == "--confirm-reversible-write" =>
-        {
-            set_cougar_revenger(CougarRevengerCommand::Direct {
-                colors: [parse_rgb(bottom)?, parse_rgb(wheel)?, parse_rgb(logo)?],
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-            })?;
-            Ok(true)
-        }
-        [command, confirmation]
-            if command == "set-cougar-revenger-off"
-                && confirmation == "--confirm-reversible-write" =>
-        {
-            set_cougar_revenger(CougarRevengerCommand::Off)?;
-            Ok(true)
-        }
-        [command, confirmation, mode, brightness, speed, colors @ ..]
-            if command == "set-cougar-revenger-mode"
-                && confirmation == "--confirm-reversible-write" =>
-        {
-            let parsed = parse_rgb_colors(colors)?;
-            let colors: [Rgb8; 7] = parsed.try_into().map_err(|values: Vec<Rgb8>| {
-                format!(
-                    "Cougar Revenger ST effect requires 7 colors, got {}",
-                    values.len()
-                )
-            })?;
-            set_cougar_revenger(CougarRevengerCommand::Mode {
-                mode: parse_cougar_revenger_mode(mode)?,
-                colors,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                speed: parse_u8_decimal(speed, "speed")?,
-            })?;
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn probe_cougar() -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let exact: Vec<_> = endpoints
-        .iter()
-        .filter_map(|endpoint| match_cougar(endpoint).map(|device| (endpoint, device)))
-        .collect();
-    if exact.is_empty() {
-        println!("No supported Cougar lighting endpoint found.");
-    } else {
-        for (endpoint, device) in exact {
-            let name = match device {
-                CougarDevice::Keyboard700kEvo => "Cougar 700K EVO Gaming Keyboard",
-                CougarDevice::RevengerSt => "Cougar Revenger ST",
-            };
-            println!(
-                "Found {name}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
-                endpoint.vendor_id,
-                endpoint.product_id,
-                endpoint.interface_number,
-                endpoint.usage_page,
-                endpoint.usage
-            );
-        }
-    }
-    println!("Probe completed without opening a device or writing a report.");
-    Ok(())
-}
-
-fn probe_witmod_keyboard() -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let exact: Vec<_> = endpoints
-        .iter()
-        .filter(|endpoint| matches_witmod(endpoint))
-        .collect();
-    if exact.is_empty() {
-        println!("No Witmod keyboard interface-2 endpoint found.");
-    } else {
-        for endpoint in exact {
-            println!(
-                "Found Witmod shared lighting endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
-                endpoint.vendor_id,
-                endpoint.product_id,
-                endpoint.interface_number,
-                endpoint.usage_page,
-                endpoint.usage
-            );
-        }
-        println!(
-            "GK8110 vs GK8120 requires the native 0x0D device-info exchange; the probe intentionally does not open the device or send that request."
-        );
-    }
-    println!(
-        "Probe completed with HID metadata only; no device was opened and no report was written."
-    );
-    Ok(())
-}
-
-fn parse_witmod_mode(value: &str) -> Result<WitmodMode, Box<dyn Error>> {
-    Ok(match value {
-        "static" => WitmodMode::Static,
-        "wave" => WitmodMode::Wave,
-        "breathing" => WitmodMode::Breathing,
-        "radar" => WitmodMode::Radar,
-        "star" => WitmodMode::StarInteractive,
-        "line" => WitmodMode::LineInteractive,
-        "ripple" => WitmodMode::RippleInteractive,
-        "stars" => WitmodMode::Stars,
-        "cross" => WitmodMode::CrossInteractive,
-        "horizontal-bars" => WitmodMode::HorizontalBarsInteractive,
-        "ripple-random" => WitmodMode::RippleRandom,
-        "running-line" => WitmodMode::RunningLine,
-        "fireworks" => WitmodMode::FireworksInteractive,
-        _ => return Err(format!("unsupported Witmod mode: {value}").into()),
-    })
-}
-
-fn parse_witmod_direction(value: &str) -> Result<WitmodDirection, Box<dyn Error>> {
-    Ok(match value {
-        "left" => WitmodDirection::Left,
-        "right" => WitmodDirection::Right,
-        "up" => WitmodDirection::Up,
-        "down" => WitmodDirection::Down,
-        "horizontal" => WitmodDirection::Horizontal,
-        "vertical" => WitmodDirection::Vertical,
-        _ => return Err(format!("unsupported Witmod direction: {value}").into()),
-    })
-}
-
-#[derive(Clone, Debug)]
-enum WitmodCommand {
-    Direct(Vec<Rgb8>),
-    Mode {
-        mode: WitmodMode,
-        brightness: u8,
-        speed: u8,
-        direction: WitmodDirection,
-        colors: WitmodModeColors,
-    },
-}
-
-#[derive(Debug)]
-struct WitmodBackend {
-    output: HidOutput<WITMOD_REPORT_LEN>,
-    model: WitmodModel,
-}
-
-#[derive(Debug)]
-struct WitmodBackendError(String);
-
-impl fmt::Display for WitmodBackendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Error for WitmodBackendError {}
-
-impl ControllerBackend for WitmodBackend {
-    type Barrier = WitmodCommand;
-    type Error = WitmodBackendError;
-
-    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
-        WitmodDirectTransaction::new(self.model, &vec![color; self.model.led_count()])
-            .map_err(|error| WitmodBackendError(error.to_string()))?
-            .apply(&mut self.output)
-            .map_err(|error| WitmodBackendError(error.to_string()))
-    }
-
-    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
-        match command {
-            WitmodCommand::Direct(colors) => WitmodDirectTransaction::new(self.model, &colors)
-                .map_err(|error| WitmodBackendError(error.to_string()))?
-                .apply(&mut self.output)
-                .map_err(|error| WitmodBackendError(error.to_string())),
-            WitmodCommand::Mode {
-                mode,
-                brightness,
-                speed,
-                direction,
-                colors,
-            } => WitmodModeTransaction::new(mode, brightness, speed, direction, colors)
-                .map_err(|error| WitmodBackendError(error.to_string()))?
-                .apply(&mut self.output)
-                .map_err(|error| WitmodBackendError(error.to_string())),
-        }
-    }
-
-    fn shutdown(&mut self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-fn find_witmod_endpoint() -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let mut exact = endpoints.into_iter().filter(matches_witmod);
-    let endpoint = exact.next().ok_or("Witmod keyboard endpoint not found")?;
-    if exact.next().is_some() {
-        return Err("more than one Witmod keyboard endpoint found; refusing to choose".into());
-    }
-    Ok(endpoint)
-}
-
-fn set_witmod(command: WitmodCommand) -> Result<(), Box<dyn Error>> {
-    match &command {
-        WitmodCommand::Direct(colors) => {
-            if colors.len() != WITMOD_TKL_LED_COUNT && colors.len() != WITMOD_FULL_LED_COUNT {
-                return Err(format!(
-                    "Witmod Direct requires either {WITMOD_TKL_LED_COUNT} TKL colors or {WITMOD_FULL_LED_COUNT} full-size colors, got {}",
-                    colors.len()
-                )
-                .into());
-            }
-        }
-        WitmodCommand::Mode {
-            mode,
-            brightness,
-            speed,
-            direction,
-            colors,
-        } => {
-            WitmodModeTransaction::new(*mode, *brightness, *speed, *direction, *colors)?;
-        }
-    }
-    let endpoint = find_witmod_endpoint()?;
-    let mut output = HidOutput::<WITMOD_REPORT_LEN>::open_matching(&endpoint, WITMOD_MATCH)?;
-    let info = query_witmod_info(&mut output)?;
-    if let WitmodCommand::Direct(colors) = &command {
-        WitmodDirectTransaction::new(info.model, colors)?;
-    }
-    let target = ControllerRef {
-        id: ControllerId::new(NonZeroU64::new(97).expect("ninety-seven is non-zero")),
-        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
-    };
-    let actor = ControllerActor::start(
-        target,
-        WitmodBackend {
-            output,
-            model: info.model,
-        },
-        4,
-    )?;
-    let outcome = actor.submit_barrier(target, command)?.wait()?;
-    actor.shutdown()?;
-    match outcome {
-        CommandOutcome::Applied { .. } => Ok(()),
-        CommandOutcome::Failed { error, .. } => Err(error.into()),
-        CommandOutcome::Superseded { .. } => {
-            Err("Witmod command was unexpectedly superseded".into())
-        }
-    }
-}
-
-fn dispatch_witmod_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    match args {
-        [command, confirmation, colors @ ..]
-            if command == "set-witmod-direct" && confirmation == "--confirm-reversible-write" =>
-        {
-            set_witmod(WitmodCommand::Direct(parse_rgb_colors(colors)?))?;
-            Ok(true)
-        }
-        [
-            command,
-            confirmation,
-            mode,
-            brightness,
-            speed,
-            direction,
-            foreground,
-            background,
-        ] if command == "set-witmod-mode" && confirmation == "--confirm-reversible-write" => {
-            set_witmod(WitmodCommand::Mode {
-                mode: parse_witmod_mode(mode)?,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                speed: parse_u8_decimal(speed, "speed")?,
-                direction: parse_witmod_direction(direction)?,
-                colors: WitmodModeColors::Fixed {
-                    foreground: parse_rgb(foreground)?,
-                    background: parse_rgb(background)?,
-                },
-            })?;
-            Ok(true)
-        }
-        [
-            command,
-            confirmation,
-            mode,
-            brightness,
-            speed,
-            direction,
-            random,
-        ] if command == "set-witmod-mode"
-            && confirmation == "--confirm-reversible-write"
-            && random == "random" =>
-        {
-            set_witmod(WitmodCommand::Mode {
-                mode: parse_witmod_mode(mode)?,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                speed: parse_u8_decimal(speed, "speed")?,
-                direction: parse_witmod_direction(direction)?,
-                colors: WitmodModeColors::Random {
-                    foreground: Rgb8::new(255, 255, 255),
-                },
-            })?;
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn print_witmod_usage() {
-    eprintln!(
-        "  openrustygb probe-witmod-keyboard\n  \
-         openrustygb set-witmod-direct --confirm-reversible-write <87-or-104-RRGGBB-colors>\n  \
-         openrustygb set-witmod-mode --confirm-reversible-write <static|wave|breathing|radar|star|line|ripple|stars|cross|horizontal-bars|ripple-random|running-line|fireworks> <brightness-0-4> <speed-0-4> <left|right|up|down|horizontal|vertical> <foreground-RRGGBB> <background-RRGGBB>\n  \
-         openrustygb set-witmod-mode --confirm-reversible-write <mode> <brightness-0-4> <speed-0-4> <direction> random"
-    );
-}
-
-fn probe_asus_legacy_usb() -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let exact: Vec<_> = endpoints
-        .iter()
-        .filter_map(|endpoint| match_asus_legacy(endpoint).map(|device| (endpoint, device)))
-        .collect();
-    if exact.is_empty() {
-        println!("No supported ASUS legacy USB lighting endpoint found.");
-    } else {
-        for (endpoint, device) in exact {
-            println!(
-                "Found {}: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}, release {:04X}",
-                device.name(),
-                endpoint.vendor_id,
-                endpoint.product_id,
-                endpoint.interface_number,
-                endpoint.usage_page,
-                endpoint.usage,
-                endpoint.release_number
-            );
-        }
-    }
-    println!(
-        "Probe completed with HID metadata only; no device was opened and no report was written."
-    );
-    Ok(())
-}
-
-fn parse_asus_cerberus_mode(value: &str) -> Result<AsusCerberusMode, Box<dyn Error>> {
-    Ok(match value {
-        "static" => AsusCerberusMode::Static,
-        "breathing" => AsusCerberusMode::Breathing,
-        "reactive" => AsusCerberusMode::Reactive,
-        "explosion" => AsusCerberusMode::Explosion,
-        "spectrum-cycle" => AsusCerberusMode::SpectrumCycle,
-        "rainbow-wave" => AsusCerberusMode::RainbowWave,
-        "custom" => AsusCerberusMode::Custom,
-        _ => return Err(format!("unsupported ASUS Cerberus mode: {value}").into()),
-    })
-}
-
-fn parse_asus_cerberus_direction(value: &str) -> Result<AsusCerberusDirection, Box<dyn Error>> {
-    Ok(match value {
-        "vertical" => AsusCerberusDirection::Vertical,
-        "horizontal" => AsusCerberusDirection::Horizontal,
-        "left" => AsusCerberusDirection::Left,
-        "right" => AsusCerberusDirection::Right,
-        _ => return Err(format!("unsupported ASUS Cerberus direction: {value}").into()),
-    })
-}
-
-fn parse_asus_sagaris_mode(value: &str) -> Result<AsusSagarisMode, Box<dyn Error>> {
-    Ok(match value {
-        "off" => AsusSagarisMode::Off,
-        "static" => AsusSagarisMode::Static,
-        "spiral" => AsusSagarisMode::Spiral,
-        "custom" => AsusSagarisMode::Custom,
-        "breathing" => AsusSagarisMode::Breathing,
-        "reactive" => AsusSagarisMode::Reactive,
-        "starry-night" => AsusSagarisMode::StarryNight,
-        "laser" => AsusSagarisMode::Laser,
-        _ => return Err(format!("unsupported ASUS Sagaris mode: {value}").into()),
-    })
-}
-
-#[derive(Clone, Debug)]
-enum AsusCerberusCommand {
-    Mode {
-        mode: AsusCerberusMode,
-        color: Rgb8,
-        direction: AsusCerberusDirection,
-        brightness: u8,
-    },
-    Custom {
-        brightness: u8,
-        colors: Vec<Rgb8>,
-    },
-}
-
-#[derive(Debug)]
-struct AsusCerberusBackend {
-    output: HidOutput<ASUS_CERBERUS_REPORT_LEN>,
-}
-
-#[derive(Debug)]
-struct AsusLegacyBackendError(String);
-
-impl fmt::Display for AsusLegacyBackendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Error for AsusLegacyBackendError {}
-
-impl AsusCerberusBackend {
-    fn initialize(mut output: HidOutput<ASUS_CERBERUS_REPORT_LEN>) -> Result<Self, Box<dyn Error>> {
-        CerberusInitialization::default().apply(&mut output)?;
-        Ok(Self { output })
-    }
-}
-
-impl ControllerBackend for AsusCerberusBackend {
-    type Barrier = AsusCerberusCommand;
-    type Error = AsusLegacyBackendError;
-
-    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
-        CerberusModeTransaction::new(
-            AsusCerberusMode::Static,
-            color,
-            AsusCerberusDirection::Vertical,
-            4,
-        )
-        .map_err(|error| AsusLegacyBackendError(error.to_string()))?
-        .apply(&mut self.output)
-        .map_err(|error| AsusLegacyBackendError(error.to_string()))
-    }
-
-    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
-        match command {
-            AsusCerberusCommand::Mode {
-                mode,
-                color,
-                direction,
-                brightness,
-            } => CerberusModeTransaction::new(mode, color, direction, brightness)
-                .map_err(|error| AsusLegacyBackendError(error.to_string()))?
-                .apply(&mut self.output)
-                .map_err(|error| AsusLegacyBackendError(error.to_string())),
-            AsusCerberusCommand::Custom { brightness, colors } => {
-                CerberusModeTransaction::new(
-                    AsusCerberusMode::Custom,
-                    Rgb8::BLACK,
-                    AsusCerberusDirection::Left,
-                    brightness,
-                )
-                .map_err(|error| AsusLegacyBackendError(error.to_string()))?
-                .apply(&mut self.output)
-                .map_err(|error| AsusLegacyBackendError(error.to_string()))?;
-                CerberusCustomColors::new(&colors)
-                    .map_err(|error| AsusLegacyBackendError(error.to_string()))?
-                    .apply(&mut self.output)
-                    .map_err(|error| AsusLegacyBackendError(error.to_string()))
-            }
-        }
-    }
-
-    fn shutdown(&mut self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-fn find_asus_legacy_endpoint(
-    expected: AsusLegacyDevice,
-) -> Result<openrustygb_driver_api::HidEndpointInfo, Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let mut exact = endpoints
-        .into_iter()
-        .filter(|endpoint| match_asus_legacy(endpoint) == Some(expected));
-    let endpoint = exact
-        .next()
-        .ok_or_else(|| format!("{} endpoint not found", expected.name()))?;
-    if exact.next().is_some() {
-        return Err(format!(
-            "more than one {} endpoint found; refusing to choose",
-            expected.name()
-        )
-        .into());
-    }
-    Ok(endpoint)
-}
-
-fn set_asus_cerberus(command: AsusCerberusCommand) -> Result<(), Box<dyn Error>> {
-    match &command {
-        AsusCerberusCommand::Mode {
-            mode,
-            color,
-            direction,
-            brightness,
-        } => {
-            CerberusModeTransaction::new(*mode, *color, *direction, *brightness)?;
-        }
-        AsusCerberusCommand::Custom { brightness, colors } => {
-            CerberusModeTransaction::new(
-                AsusCerberusMode::Custom,
-                Rgb8::BLACK,
-                AsusCerberusDirection::Left,
-                *brightness,
-            )?;
-            CerberusCustomColors::new(colors)?;
-        }
-    }
-    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::CerberusMech)?;
-    let output = HidOutput::<ASUS_CERBERUS_REPORT_LEN>::open_matching(
-        &endpoint,
-        AsusLegacyDevice::CerberusMech.matcher(),
-    )?;
-    let backend = AsusCerberusBackend::initialize(output)?;
-    let target = ControllerRef {
-        id: ControllerId::new(NonZeroU64::new(93).expect("ninety-three is non-zero")),
-        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
-    };
-    let actor = ControllerActor::start(target, backend, 4)?;
-    let outcome = actor.submit_barrier(target, command)?.wait()?;
-    actor.shutdown()?;
-    match outcome {
-        CommandOutcome::Applied { .. } => Ok(()),
-        CommandOutcome::Failed { error, .. } => Err(error.into()),
-        CommandOutcome::Superseded { .. } => {
-            Err("ASUS Cerberus command was unexpectedly superseded".into())
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct AsusSagarisCommand {
-    mode: AsusSagarisMode,
-    brightness: u8,
-    speed: u8,
-    colors: Vec<Rgb8>,
-    mode_changed: bool,
-}
-
-#[derive(Debug)]
-struct AsusSagarisBackend {
-    output: HidOutput<ASUS_SAGARIS_REPORT_LEN>,
-}
-
-impl ControllerBackend for AsusSagarisBackend {
-    type Barrier = AsusSagarisCommand;
-    type Error = AsusLegacyBackendError;
-
-    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
-        SagarisModeTransaction::new(AsusSagarisMode::Static, 3, 0, &[color], false)
-            .map_err(|error| AsusLegacyBackendError(error.into()))?
-            .apply(&mut self.output)
-            .map_err(|error| AsusLegacyBackendError(error.to_string()))
-    }
-
-    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
-        SagarisModeTransaction::new(
-            command.mode,
-            command.brightness,
-            command.speed,
-            &command.colors,
-            command.mode_changed,
-        )
-        .map_err(|error| AsusLegacyBackendError(error.into()))?
-        .apply(&mut self.output)
-        .map_err(|error| AsusLegacyBackendError(error.to_string()))
-    }
-
-    fn shutdown(&mut self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-fn set_asus_sagaris(command: AsusSagarisCommand) -> Result<(), Box<dyn Error>> {
-    SagarisModeTransaction::new(
-        command.mode,
-        command.brightness,
-        command.speed,
-        &command.colors,
-        command.mode_changed,
-    )?;
-    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::SagarisGk1100)?;
-    let output = HidOutput::<ASUS_SAGARIS_REPORT_LEN>::open_matching(
-        &endpoint,
-        AsusLegacyDevice::SagarisGk1100.matcher(),
-    )?;
-    let target = ControllerRef {
-        id: ControllerId::new(NonZeroU64::new(94).expect("ninety-four is non-zero")),
-        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
-    };
-    let actor = ControllerActor::start(target, AsusSagarisBackend { output }, 4)?;
-    let outcome = actor.submit_barrier(target, command)?.wait()?;
-    actor.shutdown()?;
-    match outcome {
-        CommandOutcome::Applied { .. } => Ok(()),
-        CommandOutcome::Failed { error, .. } => Err(error.into()),
-        CommandOutcome::Superseded { .. } => {
-            Err("ASUS Sagaris command was unexpectedly superseded".into())
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct AsusStrixCommand(AsusStrixMode);
-
-#[derive(Debug)]
-struct AsusStrixBackend {
-    output: HidOutput<ASUS_STRIX_REPORT_LEN>,
-}
-
-impl ControllerBackend for AsusStrixBackend {
-    type Barrier = AsusStrixCommand;
-    type Error = AsusLegacyBackendError;
-
-    fn apply_whole_color(&mut self, color: Rgb8) -> Result<(), Self::Error> {
-        StrixModeTransaction::new(if color == Rgb8::BLACK {
-            AsusStrixMode::Off
-        } else {
-            AsusStrixMode::On
-        })
-        .apply(&mut self.output)
-        .map_err(|error| AsusLegacyBackendError(error.to_string()))
-    }
-
-    fn apply_barrier(&mut self, command: Self::Barrier) -> Result<(), Self::Error> {
-        StrixModeTransaction::new(command.0)
-            .apply(&mut self.output)
-            .map_err(|error| AsusLegacyBackendError(error.to_string()))
-    }
-
-    fn shutdown(&mut self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-fn set_asus_strix(mode: AsusStrixMode) -> Result<(), Box<dyn Error>> {
-    let endpoint = find_asus_legacy_endpoint(AsusLegacyDevice::RogStrixClaw)?;
-    let output = HidOutput::<ASUS_STRIX_REPORT_LEN>::open_matching(
-        &endpoint,
-        AsusLegacyDevice::RogStrixClaw.matcher(),
-    )?;
-    let target = ControllerRef {
-        id: ControllerId::new(NonZeroU64::new(95).expect("ninety-five is non-zero")),
-        incarnation: Incarnation::new(NonZeroU32::new(1).expect("one is non-zero")),
-    };
-    let actor = ControllerActor::start(target, AsusStrixBackend { output }, 4)?;
-    let outcome = actor
-        .submit_barrier(target, AsusStrixCommand(mode))?
-        .wait()?;
-    actor.shutdown()?;
-    match outcome {
-        CommandOutcome::Applied { .. } => Ok(()),
-        CommandOutcome::Failed { error, .. } => Err(error.into()),
-        CommandOutcome::Superseded { .. } => {
-            Err("ASUS Strix Claw command was unexpectedly superseded".into())
-        }
-    }
-}
-
-fn dispatch_asus_legacy_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    match args {
-        [command, confirmation, mode, brightness, direction, color]
-            if command == "set-asus-cerberus-mode"
-                && confirmation == "--confirm-persistent-write" =>
-        {
-            set_asus_cerberus(AsusCerberusCommand::Mode {
-                mode: parse_asus_cerberus_mode(mode)?,
-                color: parse_rgb(color)?,
-                direction: parse_asus_cerberus_direction(direction)?,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-            })?;
-            Ok(true)
-        }
-        [command, confirmation, brightness, colors @ ..]
-            if command == "set-asus-cerberus-custom"
-                && confirmation == "--confirm-persistent-write" =>
-        {
-            let colors = parse_rgb_colors(colors)?;
-            if colors.len() != ASUS_CERBERUS_LED_COUNT {
-                return Err(format!(
-                    "ASUS Cerberus Custom requires {ASUS_CERBERUS_LED_COUNT} colors, got {}",
-                    colors.len()
-                )
-                .into());
-            }
-            set_asus_cerberus(AsusCerberusCommand::Custom {
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                colors,
-            })?;
-            Ok(true)
-        }
-        [command, confirmation, mode, brightness, speed]
-            if command == "set-asus-sagaris-mode"
-                && confirmation == "--confirm-persistent-write" =>
-        {
-            set_asus_sagaris(AsusSagarisCommand {
-                mode: parse_asus_sagaris_mode(mode)?,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                speed: parse_u8_decimal(speed, "speed")?,
-                colors: Vec::new(),
-                mode_changed: true,
-            })?;
-            Ok(true)
-        }
-        [command, confirmation, mode, brightness, speed, colors @ ..]
-            if command == "set-asus-sagaris-settings"
-                && confirmation == "--confirm-persistent-write" =>
-        {
-            set_asus_sagaris(AsusSagarisCommand {
-                mode: parse_asus_sagaris_mode(mode)?,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                speed: parse_u8_decimal(speed, "speed")?,
-                colors: parse_rgb_colors(colors)?,
-                mode_changed: false,
-            })?;
-            Ok(true)
-        }
-        [command, confirmation, mode]
-            if command == "set-asus-strix-claw" && confirmation == "--confirm-persistent-write" =>
-        {
-            let mode = match mode.as_str() {
-                "off" => AsusStrixMode::Off,
-                "on" => AsusStrixMode::On,
-                _ => return Err("ASUS Strix Claw mode must be on or off".into()),
-            };
-            set_asus_strix(mode)?;
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn print_asus_legacy_usage() {
-    eprintln!(
-        "  openrustygb probe-asus-legacy-usb\n  \
-         openrustygb set-asus-cerberus-mode --confirm-persistent-write <static|breathing|reactive|explosion|spectrum-cycle|rainbow-wave> <brightness-0-4> <vertical|horizontal|left|right> RRGGBB\n  \
-         openrustygb set-asus-cerberus-custom --confirm-persistent-write <brightness-0-4> <105-RRGGBB-colors>\n  \
-         openrustygb set-asus-sagaris-mode --confirm-persistent-write <off|static|spiral|custom|breathing|reactive|starry-night|laser> <brightness-0-3> <speed-0-3>\n  \
-         openrustygb set-asus-sagaris-settings --confirm-persistent-write <mode> <brightness-0-3> <speed-0-3> <mode-colors>\n  \
-         openrustygb set-asus-strix-claw --confirm-persistent-write <off|on>"
-    );
-}
-
-fn parse_cherry_mode(value: &str) -> Result<CherryMode, Box<dyn Error>> {
-    Ok(match value {
-        "wave" => CherryMode::Wave,
-        "spectrum" => CherryMode::Spectrum,
-        "breathing" => CherryMode::Breathing,
-        "static" => CherryMode::Static,
-        "radar" => CherryMode::Radar,
-        "vortex" => CherryMode::Vortex,
-        "fire" => CherryMode::Fire,
-        "stars" => CherryMode::Stars,
-        "custom" => CherryMode::Custom,
-        "rolling" => CherryMode::Rolling,
-        "rain" => CherryMode::Rain,
-        "curve" => CherryMode::Curve,
-        "wave-mid" => CherryMode::WaveMid,
-        "scan" => CherryMode::Scan,
-        "radiation" => CherryMode::Radiation,
-        "ripples" => CherryMode::Ripples,
-        "single-key" => CherryMode::SingleKey,
-        _ => return Err(format!("unknown Cherry mode {value}").into()),
-    })
-}
-
-fn find_cherry_endpoint() -> Result<
-    (
-        openrustygb_driver_api::HidEndpointInfo,
-        openrustygb_driver_cherry_keyboard::CherryModel,
-    ),
-    Box<dyn Error>,
-> {
-    let endpoints = HidInventory::enumerate()?;
-    let mut exact = endpoints
-        .into_iter()
-        .filter_map(|endpoint| match_cherry(&endpoint).map(|model| (endpoint, model)));
-    let found = exact
-        .next()
-        .ok_or("exact supported Cherry keyboard endpoint not found")?;
-    if exact.next().is_some() {
-        return Err(
-            "more than one supported Cherry keyboard endpoint found; refusing to choose".into(),
-        );
-    }
-    Ok(found)
-}
-
-fn set_cherry_custom(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
-    if colors.len() != CHERRY_LED_COUNT {
-        return Err(format!(
-            "Cherry custom mode requires {CHERRY_LED_COUNT} colors, got {}",
-            colors.len()
-        )
-        .into());
-    }
-    let (endpoint, model) = find_cherry_endpoint()?;
-    let mut io =
-        HidOutput::<CHERRY_REPORT_LEN>::open_matching(&endpoint, cherry_matcher(model.product_id))?;
-    apply_cherry_colors(&mut io, colors)?;
-    println!("Applied one guarded persistent Cherry custom-color transaction.");
-    Ok(())
-}
-
-fn set_cherry_mode(settings: CherryModeSettings) -> Result<(), Box<dyn Error>> {
-    let (endpoint, model) = find_cherry_endpoint()?;
-    if !cherry_supports_mode(model, settings.mode) {
-        return Err(format!(
-            "{} does not expose the requested unofficial Cherry mode",
-            model.name
-        )
-        .into());
-    }
-    let mut io =
-        HidOutput::<CHERRY_REPORT_LEN>::open_matching(&endpoint, cherry_matcher(model.product_id))?;
-    apply_cherry_mode(&mut io, settings)?;
-    println!("Applied one guarded persistent Cherry hardware-mode transaction.");
-    Ok(())
-}
-
-fn dispatch_cherry_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    match args {
-        [command, confirmation, colors @ ..]
-            if command == "set-cherry-custom" && confirmation == "--confirm-persistent-write" =>
-        {
-            set_cherry_custom(&parse_rgb_colors(colors)?)?;
-            Ok(true)
-        }
-        [command, confirmation, mode, brightness, speed, color]
-            if command == "set-cherry-mode" && confirmation == "--confirm-persistent-write" =>
-        {
-            let (random, color) = if color == "random" {
-                (true, Rgb8 { r: 0, g: 0, b: 0 })
-            } else {
-                (false, parse_rgb(color)?)
-            };
-            set_cherry_mode(CherryModeSettings {
-                mode: parse_cherry_mode(mode)?,
-                brightness: parse_u8_decimal(brightness, "brightness")?,
-                speed: parse_u8_decimal(speed, "speed")?,
-                direction: 0,
-                random,
-                color,
-            })?;
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn print_cherry_usage() {
-    eprintln!(
-        "  openrustygb probe-cherry-keyboard\n  openrustygb set-cherry-custom --confirm-persistent-write <126-RRGGBB-colors>\n  openrustygb set-cherry-mode --confirm-persistent-write <mode> <brightness-0-4> <speed-0-4> <random|RRGGBB>"
-    );
-}
-
-fn probe_winbond_keyboard() -> Result<(), Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let exact: Vec<_> = endpoints
-        .iter()
-        .filter(|endpoint| matches_winbond(endpoint))
-        .collect();
-    if exact.is_empty() {
-        println!("No Winbond Gaming Keyboard lighting endpoint found.");
-    } else {
-        for endpoint in exact {
-            println!(
-                "Found Winbond Gaming Keyboard lighting endpoint: {:04X}:{:04X}, interface {}, usage {:04X}:{:04X}",
-                endpoint.vendor_id,
-                endpoint.product_id,
-                endpoint.interface_number,
-                endpoint.usage_page,
-                endpoint.usage
-            );
-        }
-    }
-    println!("Probe is enumeration-only; it did not open the device or write hardware state.");
-    Ok(())
-}
-
-fn parse_winbond_mode(input: &str) -> Result<WinbondMode, Box<dyn Error>> {
-    Ok(match input {
-        "static" => WinbondMode::Static,
-        "breathing" => WinbondMode::Breathing,
-        "wave" => WinbondMode::Wave,
-        "neon" => WinbondMode::Neon,
-        "snake" => WinbondMode::Snake,
-        "reactive" => WinbondMode::Reactive,
-        "aurora" => WinbondMode::Aurora,
-        "ripple" => WinbondMode::Ripple,
-        "direct" => WinbondMode::Direct,
-        _ => return Err(format!("unsupported Winbond mode: {input}").into()),
-    })
-}
-
-fn parse_winbond_direction(input: &str) -> Result<WinbondDirection, Box<dyn Error>> {
-    Ok(match input {
-        "left" => WinbondDirection::Left,
-        "right" => WinbondDirection::Right,
-        "up" => WinbondDirection::Up,
-        "down" => WinbondDirection::Down,
-        "horizontal" => WinbondDirection::Horizontal,
-        "vertical" => WinbondDirection::Vertical,
-        _ => return Err(format!("unsupported Winbond direction: {input}").into()),
-    })
-}
-
-fn find_winbond() -> Result<HidEndpointInfo, Box<dyn Error>> {
-    let endpoints = HidInventory::enumerate()?;
-    let mut exact = endpoints.into_iter().filter(matches_winbond);
-    let endpoint = exact
-        .next()
-        .ok_or("Winbond Gaming Keyboard endpoint not found")?;
-    if exact.next().is_some() {
-        return Err(
-            "more than one Winbond Gaming Keyboard endpoint found; refusing to choose".into(),
-        );
-    }
-    Ok(endpoint)
-}
-
-fn dispatch_winbond_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
-    match args {
-        [command, confirmation, colors @ ..]
-            if command == "set-winbond-direct" && confirmation == "--confirm-reversible-write" =>
-        {
-            let colors = parse_rgb_colors(colors)?;
-            let endpoint = find_winbond()?;
-            let model = if endpoint
-                .product
-                .as_deref()
-                .is_some_and(|name| name.contains("TKL"))
-            {
-                WinbondModel::Tkl
-            } else {
-                WinbondModel::Full
-            };
-            let transaction = WinbondDirectTransaction::new(model, &colors)?;
-            let mut output =
-                HidOutput::<WINBOND_REPORT_LEN>::open_matching(&endpoint, WINBOND_MATCH)?;
-            let _info = query_winbond_info(&mut output)?;
-            transaction.apply(&mut output)?;
-            println!("Applied one explicitly confirmed reversible Winbond Direct transaction.");
-            Ok(true)
-        }
-        [
-            command,
-            confirmation,
-            mode,
-            brightness,
-            speed,
-            direction,
-            foreground,
-            background,
-        ] if command == "set-winbond-mode" && confirmation == "--confirm-reversible-write" => {
-            let mode = parse_winbond_mode(mode)?;
-            let direction = parse_winbond_direction(direction)?;
-            let transaction = WinbondModeTransaction::new(
-                mode,
-                parse_u8_decimal(brightness, "brightness")?,
-                parse_u8_decimal(speed, "speed")?,
-                direction,
-                WinbondModeColors::Fixed {
-                    foreground: parse_rgb(foreground)?,
-                    background: parse_rgb(background)?,
-                },
-            )?;
-            let endpoint = find_winbond()?;
-            let mut output =
-                HidOutput::<WINBOND_REPORT_LEN>::open_matching(&endpoint, WINBOND_MATCH)?;
-            transaction.apply(&mut output)?;
-            println!(
-                "Applied one explicitly confirmed reversible Winbond hardware-mode transaction."
-            );
-            Ok(true)
-        }
-        [command, ..] if command == "set-winbond-direct" => Err(
-            "set-winbond-direct requires --confirm-reversible-write before any hardware open/write"
-                .into(),
-        ),
-        [command, ..] if command == "set-winbond-mode" => Err(
-            "set-winbond-mode requires --confirm-reversible-write before any hardware open/write"
-                .into(),
-        ),
-        _ => Ok(false),
-    }
-}
-
-fn print_winbond_usage() {
-    eprintln!(
-        "  openrustygb probe-winbond-keyboard\n  openrustygb set-winbond-direct --confirm-reversible-write <87-or-104-RRGGBB-colors>\n  openrustygb set-winbond-mode --confirm-reversible-write <static|breathing|wave|neon|snake|reactive|aurora|ripple|direct> <brightness-0-4> <speed-0-4> <left|right|up|down|horizontal|vertical> <foreground-RRGGBB> <background-RRGGBB>"
-    );
 }

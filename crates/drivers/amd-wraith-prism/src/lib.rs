@@ -590,7 +590,7 @@ mod tests {
             .apply(&mut io)
             .is_err()
         );
-        assert!(io.writes.is_empty());
+        assert_eq!(io.writes.len(), 0);
     }
 
     #[test]

@@ -1268,7 +1268,7 @@ mod tests {
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             ]
         );
-        assert!(direct_update_reports(0x04, &[]).is_empty());
+        assert_eq!(direct_update_reports(0x04, &[]), []);
     }
 
     #[test]
@@ -1301,7 +1301,7 @@ mod tests {
             error,
             WriteError::Report(ReportError::LampCount { actual: 9 })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -1456,8 +1456,8 @@ mod tests {
         let error = apply_direct(&mut io, &[0x05, 0x59], &[Rgb8::new(1, 2, 3)]).unwrap_err();
         assert!(matches!(error, ApplyError::IncompleteIds));
         assert_eq!(io.reads, 0);
-        assert!(io.control.is_empty());
-        assert!(io.updates.is_empty());
+        assert_eq!(io.control.len(), 0);
+        assert_eq!(io.updates.len(), 0);
     }
 
     #[test]
@@ -1469,7 +1469,7 @@ mod tests {
         let error = apply_direct(&mut io, &sample_descriptor(), &[Rgb8::new(1, 2, 3)]).unwrap_err();
         assert!(matches!(error, ApplyError::ZeroLamps));
         assert_eq!(io.reads, 1);
-        assert!(io.control.is_empty());
-        assert!(io.updates.is_empty());
+        assert_eq!(io.control.len(), 0);
+        assert_eq!(io.updates.len(), 0);
     }
 }

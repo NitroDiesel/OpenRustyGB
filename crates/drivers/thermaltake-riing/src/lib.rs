@@ -169,7 +169,12 @@ pub fn firmware_query_report() -> OutputReport<LEGACY_REPORT_LEN> {
 }
 
 fn encode_grb(bytes: &mut [u8], colors: &[Rgb8]) {
-    for (slot, color) in bytes.chunks_exact_mut(3).zip(colors.iter().copied()) {
+    for (slot, color) in bytes
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(colors.iter().copied())
+    {
         slot.copy_from_slice(&[color.g, color.r, color.b]);
     }
 }

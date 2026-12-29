@@ -59,6 +59,7 @@ fn lighting_persists_and_invalid_settings_never_create_a_profile() {
         ("breathe", "101", "1500"),
         ("solid", "50", "0"),
         ("missing", "100", "2000"),
+        ("alternating", "85", "4000"),
     ] {
         assert!(
             !run(&[
@@ -93,6 +94,25 @@ fn lighting_persists_and_invalid_settings_never_create_a_profile() {
         "#ABCD01 breathe 47% 1800 ms"
     );
     assert!(!run(&["preview-profile", "Night"]).status.success());
+    for mode in ["solid", "spectrum", "alternating"] {
+        let saved = run(&[
+            "save-lighting-profile",
+            "Aurora",
+            "00E5CF",
+            mode,
+            "AC7AFF",
+            "85",
+            "4000",
+        ]);
+        assert_eq!(saved.status.success(), mode == "alternating");
+    }
+    let display = run(&["show-lighting-profile", "Aurora"]);
+    assert_eq!(
+        String::from_utf8(display.stdout).unwrap().trim(),
+        "#00E5CF alternating #AC7AFF 85% 4000 ms"
+    );
+    let base = run(&["show-color-profile", "Aurora"]);
+    assert_eq!(String::from_utf8(base.stdout).unwrap().trim(), "#00E5CF");
 }
 
 #[test]
@@ -111,7 +131,7 @@ fn profiles_survive_restart_and_concurrent_creators_cannot_replace_a_color() {
         assert!(output.status.success());
         String::from_utf8(output.stdout).unwrap()
     };
-    assert!(list().is_empty());
+    assert_eq!(list(), "");
     assert!(!root.path().join("profiles").exists());
     let colors = ["02345A", "B004E0"];
     let children = colors.map(|color| {

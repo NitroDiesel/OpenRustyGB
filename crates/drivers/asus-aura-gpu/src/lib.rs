@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(bus.ops.len(), 3);
         let mut empty = FakeBus::idle();
         assert!(apply_colors(&mut empty, 0x29, &[]).is_ok());
-        assert!(empty.ops.is_empty());
+        assert_eq!(empty.ops, []);
         let mut two = FakeBus::idle();
         assert!(apply_colors(&mut two, 0x2A, &[color, color]).is_ok());
         assert_eq!(two.ops.len(), 6);
@@ -533,13 +533,13 @@ mod tests {
 
     #[test]
     fn matcher_accepts_nvidia_and_amd_rows() {
-        assert_eq!(DETECTORS.len(), 74);
+        assert_eq!(DETECTORS.len(), 77);
         assert_eq!(
             DETECTORS
                 .iter()
                 .filter(|row| row.vendor == NVIDIA_VENDOR)
                 .count(),
-            57
+            60
         );
         assert_eq!(
             DETECTORS
@@ -559,7 +559,7 @@ mod tests {
         );
         assert_eq!(
             DETECTORS.iter().filter(|row| row.address == 0x2A).count(),
-            41
+            44
         );
 
         let gtx = match_detector(ids(NVIDIA_VENDOR, 0x1C81, 0x85D8)).unwrap();
@@ -574,7 +574,9 @@ mod tests {
         assert!(match_detector(ids(0x1458, 0x1C81, 0x85D8)).is_none());
         assert!(match_detector(ids(NVIDIA_VENDOR, 0x0001, 0x0001)).is_none());
         assert_eq!(
-            DETECTORS.last().unwrap().name,
+            match_detector(ids(AMD_GPU_VENDOR, 0x731F, 0x05C3))
+                .unwrap()
+                .name,
             "ASUS ROG STRIX Radeon RX 5700 XT Gaming OC"
         );
     }
@@ -594,7 +596,7 @@ mod tests {
             "AMDGPU SMU",
             0x29
         ));
-        assert!(blocked.ops.is_empty());
+        assert_eq!(blocked.ops, []);
 
         let mut magic = FakeBus {
             reads: vec![(0x20, Ok(0x15)), (0x21, Ok(0x89))],

@@ -1163,19 +1163,19 @@ mod tests {
         let mut origins = Recording::default();
         apply_direct(&mut origins, ORIGINS, &sample(ORIGINS_LED_COUNT)).unwrap();
         assert_eq!(origins.feature65.len(), 10);
-        assert!(origins.feature264.is_empty());
-        assert!(origins.output65.is_empty());
+        assert_eq!(origins.feature264.len(), 0);
+        assert_eq!(origins.output65.len(), 0);
 
         let mut elite = Recording::default();
         apply_direct(&mut elite, ELITE, &sample(ELITE_LED_COUNT)).unwrap();
         assert_eq!(elite.feature264.len(), 4);
-        assert!(elite.feature65.is_empty());
-        assert!(elite.output65.is_empty());
+        assert_eq!(elite.feature65.len(), 0);
+        assert_eq!(elite.output65.len(), 0);
 
         let mut core = Recording::default();
         apply_direct(&mut core, ORIGINS_CORE, &sample(ORIGINS_CORE_LED_COUNT)).unwrap();
         assert_eq!(core.output65.len(), 7);
-        assert!(core.feature65.is_empty());
-        assert!(core.feature264.is_empty());
+        assert_eq!(core.feature65.len(), 0);
+        assert_eq!(core.feature264.len(), 0);
     }
 }

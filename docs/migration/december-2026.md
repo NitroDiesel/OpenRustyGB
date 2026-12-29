@@ -6,9 +6,17 @@ The checked inventory maps 205 families and 249 detector files to a workspace wi
 
 ## What remains
 
+The [hardware catalog](hardware-catalog.md) tracks registration coverage below
+the family level. The Rust tests check all PCI and USB serial identities and
+compare fixed HID entries with the current platform's selectors. They also
+check the 18 dedicated lighting routes separately. The queue below stays open for
+protocol, lifecycle and failure-handling review.
+
 - [Ten added families](ported-families.md#december-2026-additions) have Rust implementations. Framework EC and both MSI motherboard families stop at offline plans. None of the ten has physical test evidence.
 - 81 retained families have changed files. Two GPU tables were refreshed. The other 79 still need a complete review, including the partial LampArray change. 114 retained directories have no direct path changes. Changes in shared code can affect them too.
-- Gainward and PNY moved under Palit upstream. Keep the separate Rust drivers until detector routing and packet differences are reconciled.
+- Gainward and PNY moved under Palit upstream. Palit now lists 69 rows and
+  separates V1 block writes from V2 byte plans. Review overlapping routes
+  before retiring the separate Rust drivers.
 - Only the wired Haste 2 has a user-confirmed three-second CLI preview. Verify matching, writes, recovery and teardown on each device before declaring support.
 - Linux and macOS hardware validation, full SDK and profile compatibility, native plugin alternatives, broader desktop device editing, OS integration and installers remain open. [Native CI](../platforms.md#verification) covers offline desktop startup on Linux and macOS.
 
@@ -26,7 +34,7 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | AresonController | 1 | [areson-mice](../../crates/drivers/areson-mice) | Review pending |
 | AsusAuraCoreController | 5 | [asus-aura-core](../../crates/drivers/asus-aura-core) | Review pending |
 | AsusAuraGPUController | 2 | [asus-aura-gpu](../../crates/drivers/asus-aura-gpu) | Review pending |
-| AsusAuraUSBController | 30 | [asus-aura-usb](../../crates/drivers/asus-aura-usb) | Review pending |
+| AsusAuraUSBController | 30 | [asus-aura-usb](../../crates/drivers/asus-aura-usb) | USB IDs checked. The Omni Receiver needs an exposed LampArray. Strix LC III uses its own four-LED frame. |
 | AsusLegacyUSBController | 4 | [asus-legacy-usb](../../crates/drivers/asus-legacy-usb) | Review pending |
 | AsusMonitorController | 1 | [asus-monitor](../../crates/drivers/asus-monitor) | Review pending |
 | AsusTUFLaptopController | 1 | [asus-tuf-laptop](../../crates/drivers/asus-tuf-laptop) | Review pending |
@@ -79,16 +87,16 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | MSIClutchController | 5 | [msi-clutch](../../crates/drivers/msi-clutch) | New. Clutch GM11 mode transactions, palette and motion controls. Every change requires persistent consent. |
 | MSIFunctionLEDSuperIOController | 5 | [msi-function-led-superio](../../crates/drivers/msi-function-led-superio) | New. MS-7B78 board and chip checks and register plans. Offline only, no Super I/O access. |
 | MSIGPUController | 5 | [msi-gpu](../../crates/drivers/msi-gpu) | Review pending |
-| MSILaptopController | 4 | [msi-laptop](../../crates/drivers/msi-laptop) | Review pending |
+| MSILaptopController | 4 | [msi-laptop](../../crates/drivers/msi-laptop) | Keyboard chunking and GE68HX lightbar plans tested. Live control review pending. |
 | MSIMotherboardController | 11 | [msi-motherboard](../../crates/drivers/msi-motherboard) | Review pending |
 | MSIMysticLightSMBusController | 5 | [msi-mystic-light-smbus](../../crates/drivers/msi-mystic-light-smbus) | New. MS-7B78 identity and signature checks, zone, direct and JRAINBOW plans. Offline only, no SMBus transfers. |
 | MarsbackM1Controller | 5 | [marsback-m1](../../crates/drivers/marsback-m1) | New. M1 keyboard with 87 direct colors, separate backlight and underglow commands and explicit save. Writes require persistent consent. |
 | MountainKeyboardController | 1 | [mountain-keyboard](../../crates/drivers/mountain-keyboard) | Review pending |
-| NVIDIAIlluminationController | 2 | [nvidia-illumination](../../crates/drivers/nvidia-illumination) | Review pending |
+| NVIDIAIlluminationController | 2 | [nvidia-illumination](../../crates/drivers/nvidia-illumination) | 39 PCI rows and RGBW flags checked. Runtime review pending. |
 | NZXTHue2Controller | 6 | [nzxt-hue2](../../crates/drivers/nzxt-hue2) | Review pending |
 | NZXTHuePlusController | 3 | [nzxt-hue-plus](../../crates/drivers/nzxt-hue-plus) | Review pending |
 | NanoleafController | 2 | [nanoleaf](../../crates/drivers/nanoleaf) | Review pending |
-| NollieController | 7 | [nollie](../../crates/drivers/nollie) | Review pending |
+| NollieController | 7 | [nollie](../../crates/drivers/nollie) | USB serial identification and frame plans tested. Map confirmation and serial transport pending. |
 | PNYARGBEpicXGPUController | 1 | [pny-argb-epic-x-gpu](../../crates/drivers/pny-argb-epic-x-gpu) | Review pending |
 | PNYGPUController | 5 | Merged upstream | Check Palit consolidation |
 | PNYLovelaceGPUController | 1 | [pny-lovelace-gpu](../../crates/drivers/pny-lovelace-gpu) | Review pending |

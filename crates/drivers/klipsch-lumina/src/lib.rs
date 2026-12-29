@@ -242,7 +242,7 @@ fn command<const DATA: usize>(command: u8, data: [u8; DATA]) -> [u8; REPORT_LEN]
 
 fn led_frame(colors: &[Rgb8; LED_COUNT]) -> [u8; REPORT_LEN] {
     let mut data = [0; LED_COUNT * 3];
-    for (target, color) in data.chunks_exact_mut(3).zip(colors) {
+    for (target, color) in data.as_chunks_mut::<3>().0.iter_mut().zip(colors) {
         target.copy_from_slice(&[color.r, color.g, color.b]);
     }
     command(CMD_CUSTOM_LIGHTING, data)
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(lumina.io.requests, 5);
         assert_eq!(lumina.clock.slept, [STATE_DELAY; 5]);
         assert_eq!(lumina.state().brightness, 80);
-        assert!(lumina.io.commands.is_empty());
+        assert_eq!(lumina.io.commands.len(), 0);
     }
 
     #[test]
@@ -792,7 +792,7 @@ mod tests {
             Err(LuminaError::NoState(Some(_)))
         ));
         assert_eq!(lumina.io.requests, 150);
-        assert!(lumina.io.commands.is_empty());
+        assert_eq!(lumina.io.commands.len(), 0);
     }
 
     #[test]
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(command_ids(&lumina), [0x0B, 0x1A, 0x0F]);
         assert_eq!(&lumina.io.commands[1][5..13], &[13, 0, 1, 2, 3, 1, 2, 3]);
         assert_eq!(lumina.clock.slept, [STATE_DELAY, MODE_DELAY]);
-        assert!(lumina.io.controls.is_empty());
+        assert_eq!(lumina.io.controls.len(), 0);
 
         lumina.io.state = state_report(MODE_STATIC, 50, [1, 2, 3, 1, 2, 3]);
         lumina.apply(&request, Some(50)).unwrap();

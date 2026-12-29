@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod hardware;
 mod lighting;
+mod mouse;
+mod profile;
 pub use lighting::{Effect, Lighting};
+pub use mouse::{Binding, DeviceProfile, MouseSetup};
+pub use profile::validate_profile_name;
 
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};

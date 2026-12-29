@@ -4,20 +4,27 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+rust-version = "1.101"
 
 [dependencies]
-eframe = "0.33"
-egui = "0.33"
+futures-channel = "0.3"
+gpui = { version = "=0.3.0", default-features = false }
 openrustygb-domain = { path = "../openrustygb-domain" }
+openrustygb-plugins = { path = "../openrustygb-plugins" }
+openrustygb-driver-hyperx-microphone-v2 = { path = "../drivers/hyperx-microphone-v2" }
 openrustygb-protocol = { path = "../openrustygb-protocol" }
 
 [target.'cfg(windows)'.dependencies]
+# The combined platform crate enables a C++ build tool for its manifest.
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 sha2 = "0.11"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["runtime_shaders"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
-xkbcommon-dl = { version = "0.4", features = ["x11"] }
+gpui_platform_linux = { path = "../../vendor/gpui_platform_linux", default-features = false, features = ["wayland", "x11"] }
 
 [lints]
 workspace = true

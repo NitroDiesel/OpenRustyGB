@@ -215,7 +215,7 @@ pub const MODELS: [HyperXMouseModel; 13] = [
         0x0951,
         0x1727,
         None,
-        None,
+        Some(1),
         Some(2),
         PulsefireProtocol::Haste,
     ),

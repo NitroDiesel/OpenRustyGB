@@ -904,7 +904,7 @@ mod tests {
         };
         assert!(mode.apply(&mut short).is_err());
         assert_eq!(short.output.len(), 1);
-        assert!(short.configs.is_empty());
+        assert_eq!(short.configs.len(), 0);
     }
 
     #[test]

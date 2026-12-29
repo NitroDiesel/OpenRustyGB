@@ -1499,8 +1499,8 @@ mod tests {
     fn bad_input_and_failed_transfers_do_not_pretend_to_finish() {
         let ignored = direct_colors(0x0100, 3, &[], 0).unwrap();
         assert!(ignored.ignored);
-        assert!(ignored.packet.is_empty());
-        assert!(ignored.steps.is_empty());
+        assert_eq!(ignored.packet, []);
+        assert_eq!(ignored.steps, []);
         let error = direct_colors(0x0100, 4, &[Rgb8::new(1, 2, 3)], 0).unwrap_err();
         assert_eq!(error, PrepareError::ColorCount);
 
@@ -1661,7 +1661,7 @@ mod tests {
         );
         assert!(direct.direct);
         assert!(direct.packet.is_none());
-        assert!(direct.steps.is_empty());
+        assert_eq!(direct.steps, []);
         assert_eq!(direct.delay_ms, 0);
 
         let overwritten = update_mode(

@@ -437,7 +437,7 @@ mod tests {
         let mut missing = Bus::present(1);
         missing.fail_quick = true;
         assert!(!test_identity(&mut missing, SMBUS_ADDRESS));
-        assert!(missing.ops.is_empty());
+        assert_eq!(missing.ops, []);
         assert_eq!(missing.quick, vec![SMBUS_ADDRESS]);
 
         let mut even = Bus::present(2);
@@ -582,7 +582,7 @@ mod tests {
             apply_mode(&mut bus, 0x29, MODE_OFF, 0, &color),
             Err(Error::Address(0x28))
         ));
-        assert!(bus.ops.is_empty());
+        assert_eq!(bus.ops, []);
 
         apply_color(&mut bus, SMBUS_ADDRESS, &color).expect("color");
         assert_eq!(bus.ops, color_update(color[0]));

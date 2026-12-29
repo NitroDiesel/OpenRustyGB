@@ -155,7 +155,7 @@ fn palette(color: Rgb8) -> Report {
         [0xFF, 0xFF, 0xFF],
         [color.r, color.g, color.b],
     ];
-    for (target, slot) in bytes[1..].chunks_exact_mut(3).zip(slots) {
+    for (target, slot) in bytes[1..].as_chunks_mut::<3>().0.iter_mut().zip(slots) {
         target.copy_from_slice(&slot);
     }
     bytes[PALETTE_REPORT_LEN - 1] = PALETTE_TERMINATOR;

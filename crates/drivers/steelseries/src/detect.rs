@@ -53,6 +53,8 @@ pub enum Kind {
 /// Model half of an Aerox wireless detector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AeroxWirelessModel {
+    /// Rival 3 Wireless uses the unflagged command format, even over its receiver.
+    RivalThree,
     /// Aerox 3, including the CS2 Dragon Lore editions.
     Three,
     /// Aerox 3 Gen 2.
@@ -130,8 +132,14 @@ const fn tethered(model: AeroxWirelessModel) -> Kind {
     })
 }
 
-/// Compiled detector rows, in source order. There are 75.
+/// Compiled detector rows.
 pub const DETECTORS: &[Detector] = &[
+    ipu(
+        "SteelSeries Rival 3 Wireless",
+        0x1830,
+        3,
+        tethered(AeroxWirelessModel::RivalThree),
+    ),
     ipu(
         "SteelSeries Aerox 3 Wireless",
         0x1838,
@@ -447,8 +455,8 @@ mod tests {
     }
 
     #[test]
-    fn seventy_five_rows_keep_interface_only_and_usage_rows_apart() {
-        assert_eq!(DETECTORS.len(), 75);
+    fn keep_interface_only_and_usage_rows_apart() {
+        assert_eq!(DETECTORS.len(), 76);
         let ipu = DETECTORS
             .iter()
             .filter(|row| row.usage_page == Some(0xFFC0) && row.usage == Some(1))
@@ -457,7 +465,7 @@ mod tests {
             .iter()
             .filter(|row| row.usage_page.is_none() && row.usage.is_none())
             .count();
-        assert_eq!(ipu + interface_only, 75);
+        assert_eq!(ipu + interface_only, DETECTORS.len());
         assert!(ipu > 0 && interface_only > 0);
     }
 

@@ -652,8 +652,8 @@ mod tests {
                 actual: 0
             })
         ));
-        assert!(feature.reports.is_empty());
-        assert!(output.reports.is_empty());
+        assert_eq!(feature.reports.len(), 0);
+        assert_eq!(output.reports.len(), 0);
     }
 
     #[test]
@@ -697,7 +697,7 @@ mod tests {
                 actual: 1
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]

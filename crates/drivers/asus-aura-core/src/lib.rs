@@ -631,7 +631,7 @@ mod tests {
 
         let mut silent = Capture::<MAX_REPORT_LEN>::default();
         apply_handshake(&mut silent, &mut PanicRead, CoreDevice::Keyboard).unwrap();
-        assert!(silent.reports.is_empty());
+        assert_eq!(silent.reports.len(), 0);
     }
 
     #[test]
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(laptop.vendor, "Asus");
         assert_eq!(laptop.device_type, DeviceType::Laptop);
         assert_eq!(laptop.zone_names, board.zone_names);
-        assert!(laptop.led_names.is_empty());
+        assert_eq!(laptop.led_names.len(), 0);
         assert_eq!(laptop.modes[0].color_mode, ModeColorMode::PerLed);
         assert_eq!(laptop.modes[0].brightness.unwrap().max, BRIGHTNESS_MAX);
         assert_eq!(laptop.modes[1].value, u32::from(MODE_STATIC));

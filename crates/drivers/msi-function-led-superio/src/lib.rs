@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(board.name, "MSI X470 Gaming Pro Carbon Function LED");
         assert_eq!(chip.entered, 1);
         assert_eq!(chip.reads, [Register::ChipIdHigh, Register::ChipIdLow]);
-        assert!(chip.writes.is_empty());
+        assert_eq!(chip.writes, []);
     }
 
     #[test]
@@ -567,14 +567,14 @@ mod tests {
                 ..Chip::new()
             };
             assert_eq!(set_mode(&mut chip, Mode::Steady), Err(expected));
-            assert!(chip.writes.is_empty());
+            assert_eq!(chip.writes, []);
         }
         let mut other = Chip {
             id: [Some(0xD4), Some(0x51)],
             ..Chip::new()
         };
         assert_eq!(set_mode(&mut other, Mode::Off), Err(UpdateError::ChipId));
-        assert!(other.writes.is_empty());
+        assert_eq!(other.writes, []);
     }
 
     #[test]

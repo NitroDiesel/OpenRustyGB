@@ -231,7 +231,7 @@ mod tests {
             ..Bus::default()
         };
         assert!(!probe_identity(&mut bus, 0x58).expect("quick"));
-        assert!(bus.reads.is_empty());
+        assert_eq!(bus.reads, []);
 
         let mut bus = Bus {
             identity: IDENTITY_BYTE,
@@ -272,7 +272,7 @@ mod tests {
         let mut bus = Bus::default();
         let error = apply_color(&mut bus, 0x58, &[]).expect_err("count");
         assert!(matches!(error, Error::ColorCount(0)));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         apply_color(&mut bus, 0x58, &[color]).expect("color");
         assert_eq!(

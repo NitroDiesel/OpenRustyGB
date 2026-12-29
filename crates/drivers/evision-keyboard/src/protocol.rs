@@ -70,7 +70,7 @@ fn checksum(packet: &[u8; REPORT_LEN], signed_bytes: bool) -> u16 {
     sum
 }
 
-fn report(
+pub(super) fn report(
     command: u8,
     offset: u16,
     data: &[u8],
@@ -96,7 +96,7 @@ fn report(
     Ok(OutputReport::from_array(bytes))
 }
 
-fn chunk(
+pub(super) fn chunk(
     command: u8,
     payload: &[u8],
     max_chunk: usize,

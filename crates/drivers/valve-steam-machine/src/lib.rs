@@ -292,7 +292,7 @@ mod tests {
     fn discover_filters_and_sorts_valve_leds() {
         let root = fixture();
         let class = root.join("valve-leds-class");
-        assert!(discover(&class).unwrap().is_empty());
+        assert_eq!(discover(&class).unwrap().len(), 0);
         fs::create_dir(&class).unwrap();
         fs::create_dir(class.join("valve-leds[1]")).unwrap();
         fs::create_dir(class.join("valve-leds[3]")).unwrap();

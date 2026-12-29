@@ -422,7 +422,7 @@ pub const DUET_PRESETS: [(Rgb8, Rgb8); 4] = [
 ];
 
 /// Sixteen PCI rows. Address is [`ADDRESS`] for every row.
-pub const CARDS: [PciCard; 16] = [
+pub const CARDS: [PciCard; 17] = [
     PciCard {
         name: "ZOTAC GAMING GeForce RTX 3070 AMP Holo LHR",
         device: 0x2488,
@@ -502,6 +502,11 @@ pub const CARDS: [PciCard; 16] = [
         name: "ZOTAC GAMING GeForce RTX 4090 AMP Extreme AIRO",
         device: 0x2684,
         subdevice: 0x4675,
+    },
+    PciCard {
+        name: "ZOTAC GAMING GeForce RTX 4070 Ti Trinity OC",
+        device: 0x2782,
+        subdevice: 0x5696,
     },
 ];
 
@@ -796,7 +801,7 @@ mod tests {
 
     #[test]
     fn pci_rows_and_version_map_choose_the_sync_zone() {
-        assert_eq!(CARDS.len(), 16);
+        assert_eq!(CARDS.len(), 17);
         assert_eq!(CARDS[0].device, 0x2488);
         assert_eq!(CARDS[0].subdevice, 0x8617);
         assert_eq!(CARDS[15].device, 0x2684);

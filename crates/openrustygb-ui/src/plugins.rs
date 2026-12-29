@@ -10,8 +10,9 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use openrustygb_plugins::EffectManifest;
 use openrustygb_protocol::{Json, decode_settings};
 
 /// Supported manifest API version. The native `Qt` plugin API is not accepted.
@@ -35,6 +36,30 @@ pub struct PluginRecord {
     pub description: String,
     /// Manifest API version.
     pub api_version: i64,
+    /// Only entries scanned from a folder can be rendered.
+    pub effect: Option<ScannedEffect>,
+}
+
+/// The exact file selected in a folder, independent of the editable path field.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScannedEffect {
+    path: PathBuf,
+    manifest: EffectManifest,
+}
+
+impl ScannedEffect {
+    pub(crate) fn filename(&self) -> &str {
+        self.path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn open(
+        &self,
+    ) -> Result<openrustygb_plugins::EffectModule, openrustygb_plugins::PluginError> {
+        self.manifest.open(&self.path)
+    }
 }
 
 /// Why a file was not loaded.
@@ -46,6 +71,8 @@ pub enum PluginError {
     Manifest,
     /// `api_version` is not the Rust host version.
     ApiVersion(i64),
+    /// The file advertises an effect but fails the effect contract.
+    InvalidEffect,
     /// The directory could not be read.
     Directory,
     /// The manifest file could not be opened or read.
@@ -73,6 +100,7 @@ impl fmt::Display for PluginError {
                 "manifest has api_version {found}, but this host supports {RUST_PLUGIN_API}"
             ),
             Self::Directory => formatter.write_str("plugin directory could not be read"),
+            Self::InvalidEffect => formatter.write_str("invalid effect name or .wasm file name"),
             Self::Unreadable => formatter.write_str("manifest file could not be read"),
             Self::SymbolicLink => formatter.write_str("symbolic links are not followed"),
             Self::TooLarge => write!(
@@ -107,6 +135,10 @@ pub struct Scan {
 /// Returns an error when the text is too large or is not JSON, a required field is
 /// missing, a field has the wrong type, or the API version is not 1.
 pub fn load_manifest(bytes: &[u8]) -> Result<PluginRecord, PluginError> {
+    record(bytes, None)
+}
+
+fn record(bytes: &[u8], path: Option<PathBuf>) -> Result<PluginRecord, PluginError> {
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(PluginError::TooLarge);
     }
@@ -122,7 +154,16 @@ pub fn load_manifest(bytes: &[u8]) -> Result<PluginRecord, PluginError> {
     if name.trim().is_empty() {
         return Err(PluginError::Manifest);
     }
+    let effect = if value.object_get("kind").and_then(Json::as_str)
+        == Some(openrustygb_plugins::EFFECT_KIND)
+    {
+        let manifest = EffectManifest::inspect(bytes).map_err(|_| PluginError::InvalidEffect)?;
+        path.map(|path| ScannedEffect { path, manifest })
+    } else {
+        None
+    };
     Ok(PluginRecord {
+        effect,
         name,
         version: text_field(&value, "version")?.unwrap_or_else(|| "0".to_string()),
         description: text_field(&value, "description")?.unwrap_or_default(),
@@ -166,7 +207,7 @@ pub fn scan_directory(directory: &Path) -> Result<Scan, PluginError> {
             _ if is_native_binary(&name) => Err(PluginError::NativeBinary),
             Ok(found) if found.is_symlink() => Err(PluginError::SymbolicLink),
             Ok(found) if found.is_file() => {
-                read_manifest(&path).and_then(|bytes| load_manifest(&bytes))
+                read_manifest(&path).and_then(|bytes| record(&bytes, Some(path)))
             }
             // Opening a named pipe would block, so other file types are not opened.
             _ => Err(PluginError::Unreadable),
@@ -269,6 +310,47 @@ mod tests {
         br#"{"name":"Demo","version":"1.0","description":"Rust plugin","api_version":1}"#;
 
     #[test]
+    fn only_a_scanned_effect_can_render_and_its_target_cannot_change() {
+        const WAVE: &[u8] =
+            br#"{"name":"Wave","api_version":1,"kind":"wasm-effect","module":"wave.wasm"}"#;
+        let folder = TempDir::new();
+        folder.write("a.orp.json", WAVE);
+        folder.write("b.orp.json", DEMO);
+        folder.write(
+            "c.orp.json",
+            br#"{"name":"Bad","api_version":1,"kind":"wasm-effect","module":"../wave.wasm"}"#,
+        );
+        assert!(load_manifest(WAVE).unwrap().effect.is_none());
+        let scan = scan_directory(folder.path()).unwrap();
+        assert_eq!(scan.loaded.len(), 2);
+        assert_eq!(
+            scan.refused,
+            [("c.orp.json".into(), PluginError::InvalidEffect)]
+        );
+        assert!(scan.loaded[1].effect.is_none());
+        let entry = scan.loaded[0].effect.as_ref().unwrap();
+        assert_eq!(entry.filename(), "a.orp.json");
+        // A scan succeeds even when the module is absent. Only rendering reads it.
+        assert_eq!(
+            entry.open().unwrap_err(),
+            openrustygb_plugins::PluginError::Unreadable
+        );
+        folder.write(
+            "a.orp.json",
+            br#"{"name":"Wave","api_version":1,"kind":"wasm-effect","module":"new.wasm"}"#,
+        );
+        assert!(matches!(
+            entry.open(),
+            Err(openrustygb_plugins::PluginError::Manifest(_))
+        ));
+        folder.write("a.orp.json", DEMO);
+        assert_eq!(
+            entry.open().unwrap_err(),
+            openrustygb_plugins::PluginError::NotAnEffect
+        );
+    }
+
+    #[test]
     fn native_binaries_are_refused_and_manifests_load() {
         let directory = TempDir::new();
         directory.write(
@@ -313,7 +395,11 @@ mod tests {
             .map(|plugin| plugin.name.as_str())
             .collect();
         assert_eq!(names, ["a.ORP.JSON", "b.orp.json", "c.orp.json"]);
-        assert!(scan.refused.is_empty());
+        assert!(
+            scan.refused.is_empty(),
+            "Unexpected refusals: {:?}",
+            scan.refused
+        );
     }
 
     #[test]
@@ -394,7 +480,11 @@ mod tests {
             }
         }
         let scan = scan_directory(directory.path()).unwrap();
-        assert!(scan.loaded.is_empty());
+        assert!(
+            scan.loaded.is_empty(),
+            "Unexpected manifests: {:?}",
+            scan.loaded
+        );
         assert_eq!(
             scan.refused,
             [

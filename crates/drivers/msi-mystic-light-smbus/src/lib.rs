@@ -1272,7 +1272,7 @@ mod tests {
             };
             assert_eq!(is_supported(&mut bus), expected);
             assert_eq!(bus.reads, reads);
-            assert!(bus.log.is_empty());
+            assert_eq!(bus.log, []);
         }
     }
 
@@ -1293,7 +1293,7 @@ mod tests {
         .inspect(|_| visited += 1);
         let controller = detect(MAINBOARD, buses).expect("third bus");
         assert_eq!(controller.bus().reads, [0xF1, 0xF2]);
-        assert!(controller.bus().log.is_empty());
+        assert_eq!(controller.bus().log, []);
         assert_eq!(visited, 3);
         assert!(detect("MS-7B78", [(HOST, FakeBus::device())]).is_none());
         assert!(detect(MAINBOARD, [(other, FakeBus::device())]).is_none());
@@ -1510,7 +1510,7 @@ mod tests {
 
         // The stored color stays hidden until the override is cleared.
         let hidden = added(&mut controller, |c| c.set_zone_color(zone, COLOR));
-        assert!(hidden.is_empty());
+        assert_eq!(hidden, []);
         let cleared = added(&mut controller, |c| c.set_zone_mode(zone, None));
         assert_eq!(cleared, [mode(LOGO, 2), color(LOGO, RGB)].concat());
 
@@ -1538,7 +1538,7 @@ mod tests {
             c.set_colors([COLOR; ANALOG_ZONE_COUNT])?;
             c.set_zone_color(AnalogZone::Jrgb1, COLOR)
         });
-        assert!(stored.is_empty());
+        assert_eq!(stored, []);
 
         let direct = added(&mut controller, |c| c.set_mode(GlobalMode::DIRECT));
         let mut expected = prepare();

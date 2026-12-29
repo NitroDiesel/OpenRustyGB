@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(LED_COUNT, 8);
         assert_eq!(ACTIVE_MODE, 0);
         assert_eq!(MODE_FLAG_HAS_PER_LED_COLOR, 1 << 5);
-        assert!(!super::brightness_writes(40).is_empty());
+        assert_ne!(super::brightness_writes(40), []);
     }
 
     #[test]

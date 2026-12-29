@@ -33,6 +33,15 @@ The Rust `cc` helper appears in the Linux build graph because
 `log` feature that compiles C helpers and any other dependency using `cc`.
 Cargo's lockfile also includes inactive dependencies for other platforms.
 
+The GPUI desktop selects the platform crates directly. On Windows, the Rust
+build script passes the common-controls manifest to the MSVC linker. The
+dependency audit checks its path and SHA-256. On Linux, the
+[platform manifest](../../vendor/gpui_platform_linux/README.md) selects Rust
+font matching and omits the Wayland logging shims. The Windows renderer
+compiles HLSL with the Windows SDK. The Mac renderer generates Metal shader
+layout declarations in the build directory and uses runtime shader compilation.
+No vendor device artwork is packaged.
+
 `cargo xtask portable` checks library directives from the Cargo build and
 the packaged executable's direct and delay-loaded imports. The `--exe`
 option and `verify-portable` only have the executable for these checks.

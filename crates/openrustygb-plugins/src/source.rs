@@ -40,10 +40,46 @@ pub(crate) fn read(path: &Path) -> Result<Source, PluginError> {
     })
 }
 
-#[derive(Debug, Eq, PartialEq)]
-struct Manifest {
+/// Execution identity of a manifest. Inspecting this never opens a module.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Manifest {
     name: String,
     module: String,
+}
+
+impl Manifest {
+    /// Validate the metadata without reading any other file.
+    ///
+    /// # Errors
+    /// Refuses oversized manifests, unsupported kinds and invalid module names.
+    pub fn inspect(bytes: &[u8]) -> Result<Self, PluginError> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(PluginError::TooLarge(MAX_MANIFEST_BYTES));
+        }
+        parse_manifest(bytes)
+    }
+
+    /// Open the module for the entry that the user selected in a scan.
+    ///
+    /// # Errors
+    /// Rejects an edited name or module selection, unreadable files and
+    /// invalid modules. The module itself is first read here, never at scan time.
+    pub fn open(&self, path: &Path) -> Result<crate::EffectModule, PluginError> {
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| has_suffix(n, MANIFEST_SUFFIX))
+        {
+            return Err(PluginError::Extension);
+        }
+        if &Self::inspect(&read_file(path, MAX_MANIFEST_BYTES)?)? != self {
+            return Err(PluginError::Manifest(
+                "effect changed since scan. Check the folder again",
+            ));
+        }
+        let bytes = read_file(&path.with_file_name(&self.module), MAX_MODULE_BYTES)?;
+        crate::EffectModule::from_bytes(self.name.clone(), &bytes)
+    }
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PluginError> {

@@ -169,6 +169,14 @@ pub static DETECTORS: &[Detector] = &[
         subsystem_device: 0x1761,
         address: ADDRESS,
     },
+    Detector {
+        name: "ZOTAC GAMING GeForce RTX 5090 D SOLID OC",
+        vendor: 0x10DE,
+        device: 0x2B87,
+        subsystem_vendor: 0x19DA,
+        subsystem_device: 0x2761,
+        address: 0x4B,
+    },
 ];
 
 const RTX5080_ZONES: &[&str] = &["Logo", "Side Bar", "Infinity Mirror"];
@@ -546,7 +554,7 @@ mod tests {
 
     #[test]
     fn detectors_zones_modes_and_version_follow_native() {
-        assert_eq!(DETECTORS.len(), 2);
+        assert_eq!(DETECTORS.len(), 3);
         assert_eq!(DETECTORS[0].device, 0x2C02);
         assert_eq!(DETECTORS[0].subsystem_device, 0x1762);
         assert_eq!(DETECTORS[1].device, 0x2B85);
@@ -603,7 +611,7 @@ mod tests {
         };
         assert_eq!(controller_version(&mut missed, ADDRESS), None);
         assert_eq!(missed.reads, vec![IDENTITY_REGISTER]);
-        assert!(missed.blocks.is_empty());
+        assert_eq!(missed.blocks, []);
 
         let mut found = Bus {
             version: b"N762E   \xff".to_vec(),

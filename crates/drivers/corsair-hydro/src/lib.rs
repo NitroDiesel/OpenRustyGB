@@ -437,8 +437,8 @@ mod tests {
             apply_direct(&mut fake, &[]),
             Err(Error::EmptyColors)
         ));
-        assert!(fake.out.is_empty());
-        assert!(fake.controls.is_empty());
+        assert_eq!(fake.out.len(), 0);
+        assert_eq!(fake.controls, []);
     }
 
     #[test]

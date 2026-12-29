@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn missing_devices_yields_empty() {
         let devices = parse_settings(&json!({})).expect("empty");
-        assert!(devices.is_empty());
+        assert_eq!(devices, []);
     }
 
     #[test]
@@ -584,7 +584,7 @@ mod tests {
             }]
         }))
         .expect("ragged");
-        assert!(devices[0].zones.is_empty());
+        assert_eq!(devices[0].zones, []);
     }
 
     #[test]

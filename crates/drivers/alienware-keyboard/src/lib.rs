@@ -255,7 +255,7 @@ pub fn direct_on_packets(keys: &[KeyColor]) -> Vec<OutputReport<REPORT_LEN>> {
     let padded = pad_native(keys);
     let mut packets = Vec::new();
     let mut frame_idx = 0_u8;
-    for chunk in padded.chunks_exact(KEYS_PER_PACKET) {
+    for chunk in padded.as_chunks::<KEYS_PER_PACKET>().0 {
         frame_idx = frame_idx.saturating_add(1);
         let mut bytes = [0_u8; REPORT_LEN];
         bytes[1] = 0x0E;
