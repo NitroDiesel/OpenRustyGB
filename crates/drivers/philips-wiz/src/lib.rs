@@ -390,16 +390,18 @@ pub fn color_command(device: &ConfiguredDevice, color: Rgb8, brightness: u8) -> 
         WhiteStrategy::None => 0,
     };
     let state = red != 0 || green != 0 || blue != 0 || white != 0;
+    // Keep keys sorted so serde_json's optional preserve_order feature
+    // produces identical packets in the standalone driver and the desktop.
     nul_json(&json!({
         "method": "setPilot",
         "params": {
-            "c": if device.use_cool_white { white } else { 0 },
-            "w": if device.use_warm_white { white } else { 0 },
-            "r": red,
-            "g": green,
             "b": blue,
+            "c": if device.use_cool_white { white } else { 0 },
             "dimming": brightness,
-            "state": state
+            "g": green,
+            "r": red,
+            "state": state,
+            "w": if device.use_warm_white { white } else { 0 }
         }
     }))
 }
@@ -408,7 +410,7 @@ pub fn color_command(device: &ConfiguredDevice, color: Rgb8, brightness: u8) -> 
 pub fn scene_command(scene: WizMode, brightness: u8) -> Vec<u8> {
     nul_json(&json!({
         "method": "setPilot",
-        "params": { "sceneId": scene as u8, "dimming": brightness }
+        "params": { "dimming": brightness, "sceneId": scene as u8 }
     }))
 }
 

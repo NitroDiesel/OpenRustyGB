@@ -81,7 +81,7 @@ fn prefix(bytes: &[u8], expected: &[u8]) -> bool {
 
 #[test]
 fn matchers_cover_every_detector_and_reject_wrong_hid_fields() {
-    assert_eq!(DEVICES.len(), 37);
+    assert_eq!(DEVICES.len(), 39);
     assert_eq!(MATCHES.len(), DEVICES.len());
     for (registered, matcher) in DEVICES.iter().zip(MATCHES) {
         assert_eq!(registered.matcher(), matcher);
@@ -124,6 +124,7 @@ fn matchers_cover_every_detector_and_reject_wrong_hid_fields() {
     let mm800_any_iface = endpoint(MM800_RGB_POLARIS_PID, 7, USAGE_PAGE);
     assert!(matches(&mm800_any_iface));
     let k65_mini_any_page = endpoint(K65_MINI_PID, INTERFACE, 0x1234);
+    assert!(match_model(&endpoint(K65_MINI_PID, INTERFACE, 0xFF42)).is_none());
     assert_eq!(
         match_model(&k65_mini_any_page).map(|found| found.kind),
         Some(Kind::K65Mini)
@@ -290,7 +291,7 @@ fn k65_mini_scatters_rgb_at_native_positions() {
 fn wrong_color_count_rejects_before_write() {
     let mut fake = Fake::<REPORT_LEN>::quiet();
     let err = apply_direct(&mut fake, device(K55_RGB_PID), &[Rgb8::BLACK]).expect_err("count");
-    assert!(fake.writes.is_empty());
+    assert_eq!(fake.writes.len(), 0);
     match err {
         crate::WriteError::Report(crate::ReportError::ColorCount { expected, actual }) => {
             assert_eq!(expected, 3);
@@ -300,7 +301,7 @@ fn wrong_color_count_rejects_before_write() {
     }
     let mut mini = Fake::<K65_MINI_REPORT_LEN>::quiet();
     let err = apply_k65_mini(&mut mini, &[]).expect_err("mini count");
-    assert!(mini.writes.is_empty());
+    assert_eq!(mini.writes.len(), 0);
     assert!(matches!(
         err,
         crate::WriteError::Report(crate::ReportError::ColorCount {

@@ -3,6 +3,39 @@
 use std::fmt;
 use std::sync::Arc;
 
+/// A single, already selected HID collection. An output is successful only
+/// after a full report. Timed reads return the actual number of bytes.
+pub trait LightingIo {
+    /// # Errors
+    /// Fails if the transport rejects or short-writes a report.
+    fn output<const N: usize>(&mut self, bytes: [u8; N]) -> std::io::Result<()>;
+    /// # Errors
+    /// Fails if the transport rejects the feature report.
+    fn feature<const N: usize>(&mut self, bytes: [u8; N]) -> std::io::Result<()>;
+    /// # Errors
+    /// Fails on a transport error, short reply or mismatched report ID.
+    fn get<const N: usize>(&mut self, id: u8) -> std::io::Result<[u8; N]>;
+    /// # Errors
+    /// Fails on transport errors. A timeout returns zero bytes.
+    fn read<const N: usize>(
+        &mut self,
+        bytes: &mut [u8; N],
+        timeout_ms: i32,
+    ) -> std::io::Result<usize>;
+    fn delay(&mut self, ms: u64);
+
+    /// # Errors
+    /// Fails on transport errors or when input does not quiesce.
+    fn drain<const N: usize>(&mut self) -> std::io::Result<()> {
+        for _ in 0..16 {
+            if self.read(&mut [0; N], 0)? == 0 {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::other("HID input queue did not drain"))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HidEndpointInfo {
     path: Arc<[u8]>,

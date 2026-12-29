@@ -785,14 +785,14 @@ mod tests {
     #[test]
     fn invalid_or_timed_out_discovery_preserves_zero_zone_behavior() {
         let mut io = FakeHid::default();
-        assert!(discover(&mut io).unwrap().zones.is_empty());
+        assert_eq!(discover(&mut io).unwrap().zones, []);
         let mut invalid = [0; HID_REPORT_LEN];
         invalid[1] = 0x99;
         let mut io = FakeHid {
             reads: vec![invalid],
             ..FakeHid::default()
         };
-        assert!(discover(&mut io).unwrap().zones.is_empty());
+        assert_eq!(discover(&mut io).unwrap().zones, []);
     }
 
     #[test]

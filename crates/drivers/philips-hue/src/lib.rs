@@ -1058,7 +1058,7 @@ mod tests {
             lights: &[],
         });
         assert!(!empty.considered_bridge);
-        assert!(empty.devices.is_empty());
+        assert_eq!(empty.devices, []);
         let saved = bridge();
         let second = SavedBridge {
             ip: Some("198.51.100.8".to_owned()),
@@ -1072,7 +1072,7 @@ mod tests {
         });
         assert!(missed.considered_bridge);
         assert!(missed.saved.is_none());
-        assert!(missed.devices.is_empty());
+        assert_eq!(missed.devices, []);
         assert_eq!(missed.ip, "192.0.2.20");
 
         let changed_key = LiveSession {
@@ -1228,7 +1228,7 @@ mod tests {
         });
         assert!(no_strategy.called);
         assert!(no_strategy.put.is_none());
-        assert!(light_mode_commands().is_empty());
+        assert_eq!(light_mode_commands(), []);
         assert_eq!(FLAG_PER_LED, 1 << 5);
         assert_eq!(COLOR_PER_LED, 1);
         assert_eq!(COLOR_NONE, 0);
@@ -1255,7 +1255,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(client_key_psk("ABG1"), vec![0xAB, 0x00]);
-        assert!(client_key_psk("").is_empty());
+        assert_eq!(client_key_psk(""), []);
         assert_eq!(start_stream("user", 7, ""), Err(PrepareError::ClientKey));
         let start = start_stream("user", 7, "AB").unwrap();
         assert!(start.active);

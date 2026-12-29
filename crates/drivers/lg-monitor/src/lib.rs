@@ -141,7 +141,7 @@ impl DirectTransaction {
         data[offset] = xor(&data[..offset]);
         data[offset + 1] = 0x45;
         data[offset + 2] = 0x44;
-        for chunk in data.chunks_exact(64) {
+        for chunk in data.as_chunks::<64>().0 {
             let mut report = [0; OUTPUT_REPORT_LEN];
             report[1..].copy_from_slice(chunk);
             reports.push(OutputReport::from_array(report));

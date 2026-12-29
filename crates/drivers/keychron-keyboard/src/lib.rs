@@ -388,7 +388,7 @@ impl Transaction {
             writes.push(report([0; 64]));
         }
         let mut color_buf = [0u8; 576];
-        for chunk in color_buf.chunks_exact_mut(4) {
+        for chunk in color_buf.as_chunks_mut::<4>().0 {
             chunk[0] = 0x80;
         }
         for (i, c) in colors.iter().enumerate() {

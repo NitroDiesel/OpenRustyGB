@@ -1189,6 +1189,12 @@ mod tests {
     #[test]
     fn wireless_aerox_ors_the_radio_flag_and_aerox_9_zone_3_changes_command() {
         let color = rgb(0x10, 0x20, 0x30);
+        let rival = crate::detect::aerox_wireless_from_product(0x1830).unwrap();
+        assert_eq!(rival.model, AeroxWirelessModel::RivalThree);
+        assert_eq!(
+            &aerox_wireless_color(rival, 4, color)[1..7],
+            &[0x21, 1, 4, 0x10, 0x20, 0x30]
+        );
         let nine = aerox_wireless_color(link(AeroxWirelessModel::Nine, true), 3, color);
         assert_eq!(nine[1], 0x66);
         assert_eq!(nine[2], 0x01);

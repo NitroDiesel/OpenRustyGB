@@ -1,5 +1,20 @@
 #![forbid(unsafe_code)]
 
+pub mod aw3226q;
+
+/// The AW3226Q has logo and power zones, without the number zone.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[(
+    HidDeviceMatch {
+        vendor_id: VENDOR_ID,
+        product_id: 0x1020,
+        interface_number: None,
+        usage_page: Some(DECLARED_USAGE_PAGE),
+        usage: Some(DECLARED_USAGE),
+    },
+    "Alienware AW3226Q",
+)];
+
 use std::fmt;
 use std::thread;
 use std::time::Duration;
@@ -1153,7 +1168,7 @@ mod tests {
                 actual: 1,
             }))
         ));
-        assert!(aw3225.reports.is_empty());
+        assert_eq!(aw3225.reports.len(), 0);
 
         let mut aw3423 = Aw3423Log::default();
         let error = send_aw3423_direct(&mut aw3423, &[]);

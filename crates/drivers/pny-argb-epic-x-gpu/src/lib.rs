@@ -65,7 +65,7 @@ const fn detector(name: &'static str, device: u16, subsystem_device: u16, large:
 }
 
 /// Native `REGISTER_I2C_PCI_DETECTOR` rows, in source order.
-pub const DETECTORS: [Detector; 6] = [
+pub const DETECTORS: [Detector; 7] = [
     detector(
         "PNY GeForce RTX 5060Ti ARGB Epic-X OC",
         0x2D04,
@@ -82,6 +82,12 @@ pub const DETECTORS: [Detector; 6] = [
     ),
     detector("PNY GeForce RTX 5080 ARGB Epic-X OC", 0x2C02, 0x1435, true),
     detector("PNY GeForce RTX 5090 ARGB Epic-X OC", 0x2B85, 0x1446, true),
+    detector(
+        "PNY GeForce RTX 5070Ti ARGB Epic-X OC",
+        0x2C05,
+        0x144A,
+        false,
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -403,7 +409,7 @@ mod tests {
 
     #[test]
     fn detectors_split_large_cards_and_skip_commented_modes() {
-        assert_eq!(DETECTORS.len(), 6);
+        assert_eq!(DETECTORS.len(), 7);
         let small = match_detector(ids(0x2D04, 0x143E)).expect("5060");
         assert_eq!(small.name, "PNY GeForce RTX 5060Ti ARGB Epic-X OC");
         assert!(!small.large);
@@ -523,7 +529,7 @@ mod tests {
                 actual: 40
             }))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         let effect = plan_effect(true, MODE_WAVE, SPEED_DEFAULT, BRIGHTNESS_DEFAULT).expect("wave");
         apply_blocks(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, &effect).expect("zones");

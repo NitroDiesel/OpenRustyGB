@@ -12,6 +12,10 @@ pub const AURA_VID: u16 = 0x0B05;
 /// Packet family for one detector row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
+    /// Use only the exposed `LampArray` collection.
+    OmniReceiver,
+    /// Uses the dedicated LC III direct frame.
+    LiquidCooler,
     /// Addressable Aura controller. Direct packets use `SendDirect`.
     Addressable,
     /// Aura motherboard. Direct mode sends the effect and skips the color packet.
@@ -80,8 +84,40 @@ const fn row(
     }
 }
 
-/// Compiled rows, in source order. There are 99.
+/// USB registrations, including detection-only families.
 pub const DETECTORS: &[Detector] = &[
+    row(
+        "ASUS ROG Omni Receiver",
+        0x1ACE,
+        None,
+        Some(0x0059),
+        Some(1),
+        Kind::OmniReceiver,
+    ),
+    row(
+        "ASUS ROG Strix LC III",
+        0x1B29,
+        None,
+        None,
+        None,
+        Kind::LiquidCooler,
+    ),
+    row(
+        "ASUS ROG Strix Scope NX TKL Moonlight White",
+        0x19D0,
+        Some(1),
+        Some(0xFF00),
+        None,
+        Kind::Keyboard,
+    ),
+    row(
+        "ASUS ROG Strix XG32VQ",
+        0x186E,
+        None,
+        Some(0xFFA0),
+        Some(1),
+        Kind::Monitor,
+    ),
     row(
         "ASUS Aura Addressable",
         0x1867,
@@ -932,7 +968,7 @@ mod tests {
 
     #[test]
     fn ninety_nine_rows_and_plain_detectors_ignore_interface_and_usage() {
-        assert_eq!(DETECTORS.len(), 99);
+        assert_eq!(DETECTORS.len(), 103);
         let board = endpoint(AURA_VID, 0x1867, 7, 0x0001, 0x0002);
         assert_eq!(match_detector(&board).unwrap().kind, Kind::Addressable);
         let foreign = endpoint(0x046D, 0x1867, 0, 0, 0);

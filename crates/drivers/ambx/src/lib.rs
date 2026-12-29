@@ -166,7 +166,7 @@ mod tests {
         };
         let error = apply_colors(&mut recorder, &[Rgb8::BLACK]).unwrap_err();
         assert!(matches!(error, Error::ColorCount(1)));
-        assert!(recorder.packets.is_empty());
+        assert_eq!(recorder.packets, []);
     }
 
     #[test]

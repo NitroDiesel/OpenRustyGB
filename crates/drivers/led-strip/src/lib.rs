@@ -394,7 +394,7 @@ mod tests {
             apply_serial(&mut serial, Protocol::KeyboardVisualizer, &[]),
             Err(Error::Empty)
         ));
-        assert!(serial.writes.is_empty());
+        assert_eq!(serial.writes.len(), 0);
     }
 
     #[test]
@@ -404,7 +404,7 @@ mod tests {
             apply_basic_i2c(&mut bus, 0x30, &[]),
             Err(Error::Empty)
         ));
-        assert!(bus.blocks.is_empty());
+        assert_eq!(bus.blocks, []);
         assert_eq!(bus.commit, None);
     }
 
@@ -420,7 +420,7 @@ mod tests {
             apply_serial(&mut serial, Protocol::Adalight, &colors),
             Err(Error::TooManyLeds(count)) if count == colors.len()
         ));
-        assert!(serial.writes.is_empty());
+        assert_eq!(serial.writes.len(), 0);
     }
 
     #[test]
@@ -436,7 +436,7 @@ mod tests {
             apply_serial(&mut serial, Protocol::Tpm2, &colors),
             Err(Error::TooManyLeds(count)) if count == too_many
         ));
-        assert!(serial.writes.is_empty());
+        assert_eq!(serial.writes.len(), 0);
         assert!(tpm2_packet(&vec![Rgb8::BLACK; usize::from(u16::MAX) / 3]).is_ok());
     }
 
@@ -447,7 +447,7 @@ mod tests {
             apply_serial(&mut serial, Protocol::BasicI2c, &[Rgb8::new(1, 2, 3)]),
             Err(Error::WrongTransport)
         ));
-        assert!(serial.writes.is_empty());
+        assert_eq!(serial.writes.len(), 0);
     }
 
     #[test]

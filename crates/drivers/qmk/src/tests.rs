@@ -484,7 +484,7 @@ fn openrgb_direct_packets() {
     let mut io = Io::<OPENRGB_REPORT_LEN, OPENRGB_REPORT_LEN>::default();
     apply_openrgb_rev9_direct(&mut io, &colors, REV9_MAX_LEDS_PER_UPDATE).expect("apply");
     assert_eq!(io.writes.as_slice(), [*rev9[0].as_bytes()]);
-    assert!(io.timeouts.is_empty());
+    assert_eq!(io.timeouts, []);
 }
 
 #[test]
@@ -492,8 +492,8 @@ fn invalid_color_count_does_not_write() {
     let mut keychron = Io::<KEYCHRON_REPORT_LEN, KEYCHRON_READ_LEN>::default();
     let error = apply_keychron_direct(&mut keychron, &[]).expect_err("empty");
     assert_eq!(error, DirectError::Report(ColorCountError::Empty));
-    assert!(keychron.writes.is_empty());
-    assert!(keychron.timeouts.is_empty());
+    assert_eq!(keychron.writes.len(), 0);
+    assert_eq!(keychron.timeouts, []);
 
     let too_many = vec![Rgb8::BLACK; 262];
     let error = apply_keychron_direct(&mut keychron, &too_many).expect_err("too many");
@@ -501,14 +501,14 @@ fn invalid_color_count_does_not_write() {
         error,
         DirectError::Report(ColorCountError::TooMany { len: 262, .. })
     ));
-    assert!(keychron.writes.is_empty());
+    assert_eq!(keychron.writes.len(), 0);
 
     let mut vial = Io::<VIAL_REPORT_LEN, VIAL_READ_LEN>::default();
     assert!(matches!(
         apply_vial_direct(&mut vial, &[]),
         Err(DirectError::Report(ColorCountError::Empty))
     ));
-    assert!(vial.writes.is_empty());
+    assert_eq!(vial.writes.len(), 0);
 
     let mut openrgb = Io::<OPENRGB_REPORT_LEN, OPENRGB_REPORT_LEN>::default();
     assert!(matches!(
@@ -529,6 +529,6 @@ fn invalid_color_count_does_not_write() {
         apply_openrgb_rev_e_direct(&mut openrgb, &[], &[], REVE_MAX_LEDS_PER_UPDATE),
         Err(DirectError::Report(ColorCountError::Empty))
     ));
-    assert!(openrgb.writes.is_empty());
-    assert!(openrgb.timeouts.is_empty());
+    assert_eq!(openrgb.writes.len(), 0);
+    assert_eq!(openrgb.timeouts, []);
 }

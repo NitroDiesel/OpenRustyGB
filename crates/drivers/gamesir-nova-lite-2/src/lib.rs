@@ -63,6 +63,11 @@ impl StaticColorTransaction {
 #[must_use]
 pub fn matches(endpoint: &HidEndpointInfo) -> bool {
     MATCH.matches(endpoint)
+        || (ExactHidMatch {
+            product_id: 0x1098,
+            ..MATCH
+        })
+        .matches(endpoint)
 }
 
 #[must_use]

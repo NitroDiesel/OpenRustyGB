@@ -1043,4 +1043,46 @@ pub const GPU_CARDS: &[GpuCard] = &[
         device: 0x7550,
         subdevice: 0x0613,
     },
+    GpuCard {
+        name: "ASUS ProArt GeForce RTX 5070 Ti OC",
+        vendor: 0x10DE,
+        device: 0x2C05,
+        subdevice: 0x8A53,
+    },
+    GpuCard {
+        name: "ASUS ROG ASTRAL GeForce RTX 5090 OC BTF",
+        vendor: 0x10DE,
+        device: 0x2B85,
+        subdevice: 0x8A5A,
+    },
+    GpuCard {
+        name: "ASUS ROG STRIX GeForce RTX 4070 Ti Gaming OC",
+        vendor: 0x10DE,
+        device: 0x2782,
+        subdevice: 0x88E4,
+    },
+    GpuCard {
+        name: "ASUS ROG STRIX GeForce RTX 5070 Gaming OC",
+        vendor: 0x10DE,
+        device: 0x2F04,
+        subdevice: 0x8A18,
+    },
+    GpuCard {
+        name: "ASUS TUF GeForce RTX 3050 Gaming OC",
+        vendor: 0x10DE,
+        device: 0x2507,
+        subdevice: 0x8889,
+    },
+    GpuCard {
+        name: "ASUS TUF GeForce RTX 4070 Ti SUPER Gaming OC",
+        vendor: 0x10DE,
+        device: 0x2689,
+        subdevice: 0x89B0,
+    },
+    GpuCard {
+        name: "ASUS TUF Radeon RX 9060 XT Gaming OC",
+        vendor: 0x1002,
+        device: 0x7590,
+        subdevice: 0x0620,
+    },
 ];

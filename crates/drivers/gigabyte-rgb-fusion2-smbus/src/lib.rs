@@ -695,7 +695,7 @@ mod tests {
         assert!(MODES[1].speed_min > MODES[1].speed_max);
         assert_eq!(mode_from_name("digital-b"), Some(MODE_DIGITAL_B));
         assert_eq!(mode_from_name("music"), None);
-        assert!(mode_update().is_empty());
+        assert_eq!(mode_update(), []);
 
         let mut passed = Bus {
             quick: 0,

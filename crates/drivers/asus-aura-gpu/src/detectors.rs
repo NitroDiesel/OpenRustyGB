@@ -613,4 +613,28 @@ pub static DETECTORS: &[Detector] = &[
         subsystem_device: 0x05C3,
         address: 0x2A,
     },
+    Detector {
+        name: "ASUS ROG STRIX GeForce RTX 2060 A6G Gaming",
+        vendor: 0x10DE,
+        device: 0x1F08,
+        subsystem_vendor: 0x1043,
+        subsystem_device: 0x868F,
+        address: 0x2A,
+    },
+    Detector {
+        name: "ASUS ROG STRIX GeForce RTX 2070 Gaming",
+        vendor: 0x10DE,
+        device: 0x1F02,
+        subsystem_vendor: 0x1043,
+        subsystem_device: 0x8796,
+        address: 0x2A,
+    },
+    Detector {
+        name: "ASUS ROG STRIX GeForce RTX 2080 A8G Gaming",
+        vendor: 0x10DE,
+        device: 0x1E87,
+        subsystem_vendor: 0x1043,
+        subsystem_device: 0x8660,
+        address: 0x2A,
+    },
 ];

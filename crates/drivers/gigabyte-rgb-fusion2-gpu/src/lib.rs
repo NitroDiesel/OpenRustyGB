@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn detectors_and_identity_keep_the_amd_gate() {
-        assert_eq!(DETECTORS.len(), 92);
+        assert_eq!(DETECTORS.len(), 104);
         assert!(
             DETECTORS
                 .iter()
@@ -567,8 +567,8 @@ mod tests {
         assert_eq!(DETECTORS[0].name, "Gigabyte AORUS GeForce RTX 2060 SUPER");
         assert_eq!(DETECTORS[0].address, 0x50);
         assert_eq!(
-            DETECTORS.last().unwrap().name,
-            "Gigabyte Radeon RX 9070 GAMING OC"
+            match_detectors(0x1002, 0x7550, 0x1458, 0x242E)[0].name,
+            "Gigabyte Radeon RX 9070 GRE GAMING OC 12G"
         );
         let dup = match_detectors(0x10DE, 0x2489, 0x1458, 0x405A);
         assert_eq!(dup.len(), 2);
@@ -609,8 +609,8 @@ mod tests {
             AMD_GPU_VENDOR,
             "AMDGPU SMU"
         ));
-        assert!(quiet.writes.is_empty());
-        assert!(quiet.read_lengths.is_empty());
+        assert_eq!(quiet.writes.len(), 0);
+        assert_eq!(quiet.read_lengths, []);
 
         let mut named = Bus {
             read: Some(vec![0x00, 0x00, 0x00, 0x00]),
@@ -737,7 +737,7 @@ mod tests {
             zone_color: [color(1, 2, 3); 4],
         };
         let none = update_leds(&mut unknown, 0x7F, &zones, &[], 0, 0).unwrap();
-        assert!(none.is_empty());
+        assert_eq!(none.len(), 0);
         assert_eq!(unknown.zone_color[0], color(1, 2, 3));
     }
 

@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn matcher_skips_untested_pids_and_classifies_lengths() {
-        assert_eq!(DETECTORS.len(), 107);
+        assert_eq!(DETECTORS.len(), 111);
         assert!(matches(&endpoint(MSI_USB_VID, 0x1720, 0x0001, 0x00)));
         assert!(!matches(&endpoint(MSI_USB_VID, 0x1720, 0xFF00, 0x01)));
         assert!(UNTESTED_PIDS.iter().all(|pid| !matches(&endpoint(

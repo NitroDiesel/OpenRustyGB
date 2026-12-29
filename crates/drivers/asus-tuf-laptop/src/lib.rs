@@ -1056,7 +1056,7 @@ mod tests {
 
         fn write_text(&mut self, path: &str, text: &str) -> Result<(), Self::Error> {
             assert!(path == LINUX_MODE_PATH || path == LINUX_BRIGHTNESS_PATH);
-            assert!(!text.is_empty());
+            assert_ne!(text, "");
             assert!(!text.ends_with('\n'));
             self.count += 1;
             if self.fail { Err("io") } else { Ok(()) }

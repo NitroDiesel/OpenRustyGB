@@ -1230,20 +1230,20 @@ mod tests {
 
     #[test]
     fn pci_rows_and_runtime_gates() {
-        assert_eq!(CARDS.len(), 125);
+        assert_eq!(CARDS.len(), 132);
         assert_eq!(
             CARDS
                 .iter()
                 .filter(|card| card.protocol == Protocol::V1)
                 .count(),
-            82
+            83
         );
         assert_eq!(
             CARDS
                 .iter()
                 .filter(|card| card.protocol == Protocol::V2)
                 .count(),
-            43
+            49
         );
         assert!(
             CARDS
@@ -1326,15 +1326,15 @@ mod tests {
         let red = Rgb8::new(1, 2, 3);
         let green = Rgb8::new(4, 5, 6);
         let blue = Rgb8::new(7, 8, 9);
-        assert!(v1_leds(MODE_STATIC, &[red], 33).unwrap().is_empty());
+        assert_eq!(v1_leds(MODE_STATIC, &[red], 33).unwrap(), []);
         let direct = v1_leds(MODE_STATIC, &[red, green, blue], 34).unwrap();
         assert_eq!(values(&direct, V1_REG_UNKNOWN), vec![0]);
         assert_eq!(values(&direct, V1_REG_R1), vec![1]);
         assert_eq!(values(&direct, V1_REG_R1 + 1), vec![2]);
         assert_eq!(values(&direct, V1_REG_R1 + 2), vec![3]);
-        assert!(values(&direct, V1_REG_R2).is_empty());
+        assert_eq!(values(&direct, V1_REG_R2), []);
         let fade = v1_leds(MODE_FADEIN, &[red, green, blue], 34).unwrap();
-        assert!(values(&fade, V1_REG_R1).is_empty());
+        assert_eq!(values(&fade, V1_REG_R1), []);
         assert_eq!(values(&fade, V1_REG_R2), vec![4]);
         assert_eq!(values(&fade, V1_REG_R3), vec![7]);
         assert_eq!(
@@ -1363,12 +1363,11 @@ mod tests {
         assert_eq!(v1_mode(rainbow, 5, 3).unwrap_err(), PrepareError::Speed);
         let direct_mode = mode_from_token(Protocol::V1, "direct").unwrap();
         let direct_regs = v1_mode(direct_mode, 5, 9).unwrap();
-        assert!(values(&direct_regs, REG_SPEED).is_empty());
+        assert_eq!(values(&direct_regs, REG_SPEED), []);
         assert_eq!(values(&direct_regs, REG_MODE), vec![MODE_STATIC]);
-        assert!(
-            v1_mode(mode_from_token(Protocol::V1, "off").unwrap(), 5, 0)
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            v1_mode(mode_from_token(Protocol::V1, "off").unwrap(), 5, 0).unwrap(),
+            []
         );
         assert_eq!(
             v1_save(),
@@ -1457,7 +1456,7 @@ mod tests {
         assert_eq!(values(&led, V2_REG_R1), vec![9]);
         assert_eq!(values(&led, V2_REG_R1 + 1), vec![8]);
         assert_eq!(values(&led, V2_REG_R1 + 2), vec![7]);
-        assert!(values(&led, REG_SPEED).is_empty());
+        assert_eq!(values(&led, REG_SPEED), []);
         assert_eq!(
             v2_update(direct, 0, &[], &[], 5, 0).unwrap_err(),
             PrepareError::ColorCount
@@ -1466,8 +1465,8 @@ mod tests {
         let off = mode_from_token(Protocol::V2, "off").unwrap();
         let dark = v2_update(off, 0, &[], &[], 5, 0).unwrap();
         assert_eq!(values(&dark, REG_MODE), vec![MODE_IDLE, MODE_OFF]);
-        assert!(values(&dark, REG_BRIGHTNESS).is_empty());
-        assert!(v2_single_led().is_empty());
+        assert_eq!(values(&dark, REG_BRIGHTNESS), []);
+        assert_eq!(v2_single_led(), []);
         assert_eq!(
             v2_save(),
             vec![BusOp::WriteByte {

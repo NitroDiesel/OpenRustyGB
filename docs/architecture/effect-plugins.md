@@ -28,8 +28,15 @@ A plugin is a `.orp.json` file with its module in the same folder:
 - `name` is 1 to 128 characters without control characters.
 - `version` and `description` are optional and used only by the desktop list.
 
-The desktop scan reads the same manifests but never opens the module. A caller
-can also open a `.wasm` file directly, without a manifest.
+Scanning the folder reads metadata only. **Render** rechecks the manifest
+name, kind and module filename at its original location. The module bytes
+are read at render time, so changing a file in place can change the preview.
+The CLI can also open a `.wasm` file directly.
+
+The desktop worker renders 75 frames of 32 simulated LEDs at 25 fps. The
+five-second budget is checked between frames, with the guest limits below
+applied to each call. Playback starts paused. Stepping and replaying use the
+cached colors without running the guest again. No preview writes to hardware.
 
 ## Guest contract
 

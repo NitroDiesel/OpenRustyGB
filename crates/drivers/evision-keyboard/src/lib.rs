@@ -6,6 +6,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compact;
+
+/// The 75% and WK870 layouts have separate firmware LED maps.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[
+    (hid_match(EVISION_VID, 0x5055), "EVision Keyboard 320F:5055"),
+    (hid_match(EVISION_VID, 0x50F6), "KeebMonkey WK870"),
+];
+
 mod layout;
 mod protocol;
 
@@ -142,7 +151,7 @@ const fn detector(name: &'static str, matcher: HidDeviceMatch, model: Model) -> 
 }
 
 /// One entry per native `REGISTER_HID_DETECTOR_IP` line, in source order.
-pub const DETECTORS: [Detector; 15] = [
+pub const DETECTORS: [Detector; 16] = [
     detector("EVision Keyboard 0C45:5004", MATCH_V1_SONIX_5004, Model::V1),
     detector("EVision Keyboard 0C45:5104", MATCH_V1_SONIX_5104, Model::V1),
     detector("EVision Keyboard 0C45:5204", MATCH_V1_SONIX_5204, Model::V1),
@@ -186,6 +195,11 @@ pub const DETECTORS: [Detector; 15] = [
         Model::V2Evision,
     ),
     detector("Endorfy Omnis", MATCH_V2_ENDORFY_OMNIS, Model::V2Endorfy),
+    detector(
+        "EVision Keyboard 0C45:8513",
+        hid_match(SONIX_VID, 0x8513),
+        Model::V1,
+    ),
 ];
 
 /// Native settings default. Missing `AdditionalZones` is treated as enabled.
@@ -614,7 +628,7 @@ mod tests {
 
     #[test]
     fn matchers_cover_every_registered_id_and_reject_near_misses() {
-        assert_eq!(DETECTORS.len(), 15);
+        assert_eq!(DETECTORS.len(), 16);
         assert!(exposed_zones(Model::V2Evision, ADDITIONAL_ZONES_DEFAULT).len() > 1);
         for detector in &DETECTORS {
             let hit = endpoint(
@@ -755,7 +769,7 @@ mod tests {
                 actual: 125
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -822,7 +836,7 @@ mod tests {
                 actual: ENDORFY_LED_COUNT
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
 
         let error = apply_direct_mapped(
             &mut writer,
@@ -838,7 +852,7 @@ mod tests {
                 actual: 124
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -851,7 +865,7 @@ mod tests {
             sample_mode(u32::from(MODE_DIRECT)),
         )
         .unwrap();
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
 
         apply_mode(
             &mut writer,
@@ -929,13 +943,13 @@ mod tests {
             error,
             WriteError::Report(ReportError::Zone { .. })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
 
         let mut update = sample_mode(0x06);
         update.profile = 3;
         let error = apply_mode(&mut writer, Model::V2Evision, Zone::Logo, update).unwrap_err();
         assert!(matches!(error, WriteError::Report(ReportError::Profile(3))));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
 
         apply_mode(
             &mut writer,
@@ -944,7 +958,7 @@ mod tests {
             sample_mode(u32::from(MODE_DIRECT)),
         )
         .unwrap();
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -1003,7 +1017,10 @@ mod tests {
                 .contains(ControllerCapabilities::DIRECT_COLOR)
         );
 
-        let endorfy = DETECTORS.last().unwrap();
+        let endorfy = DETECTORS
+            .iter()
+            .find(|d| d.model == Model::V2Endorfy)
+            .unwrap();
         let edge = description(endorfy, Zone::EndorfyEdge).unwrap();
         assert_eq!(edge.name, "Endorfy Omnis");
         assert_eq!(edge.modes.len(), 6);

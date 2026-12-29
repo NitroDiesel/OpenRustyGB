@@ -658,18 +658,8 @@ mod tests {
 
     #[test]
     fn native_zone_limits_and_empty_behavior_are_enforced() {
-        assert!(
-            PicoDirectTransaction::new(0, &[])
-                .unwrap()
-                .packets()
-                .is_empty()
-        );
-        assert!(
-            V1DirectTransaction::new(&[])
-                .unwrap()
-                .color_packets()
-                .is_empty()
-        );
+        assert_eq!(PicoDirectTransaction::new(0, &[]).unwrap().packets(), []);
+        assert_eq!(V1DirectTransaction::new(&[]).unwrap().color_packets(), []);
         assert!(PicoDirectTransaction::new(2, &[]).is_err());
         assert!(
             PicoDirectTransaction::new(0, &vec![Rgb8::BLACK; PICO_MAX_LEDS_PER_CHANNEL + 1])

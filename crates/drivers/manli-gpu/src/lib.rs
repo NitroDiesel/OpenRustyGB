@@ -447,7 +447,7 @@ mod tests {
     fn version_read_stops_before_a_failed_reply_and_mode_write_is_attempted_once() {
         let mut port = bus();
         assert!(read_version(&mut port, 0).expect("skip").is_none());
-        assert!(port.raw_writes.is_empty());
+        assert_eq!(port.raw_writes, []);
 
         port.fail_raw_write = true;
         assert!(read_version(&mut port, I2C_ADDRESS).is_err());
@@ -468,7 +468,7 @@ mod tests {
             apply_mode(&mut port, 0x50, true, MODE_STATIC, &colors, 0, 1),
             Err(Error::Address(0x49))
         ));
-        assert!(port.blocks.is_empty());
+        assert_eq!(port.blocks, []);
 
         apply_mode(&mut port, I2C_ADDRESS, true, MODE_STATIC, &[], 0, 1).expect("black");
         assert_eq!(port.blocks[0].0, I2C_ADDRESS);

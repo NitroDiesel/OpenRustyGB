@@ -549,8 +549,8 @@ pub fn read_cycle_zone(read: CycleRead<'_>) -> ZoneRead {
     if low_byte(read.body_raw) == 31 && read.body.len() >= 31 {
         parsed.brightness = read.body[1];
         let limit = usize::from(parsed.color_count).min(7);
-        for index in 0..limit {
-            parsed.colors[index] = color_at(read.body, index * 4 + 2);
+        for (index, color) in parsed.colors.iter_mut().take(limit).enumerate() {
+            *color = color_at(read.body, index * 4 + 2);
         }
         parsed.speed = speed_at(read.body, 29);
     } else {
@@ -858,8 +858,8 @@ mod tests {
         assert_eq!(stack[1].data[1], 2);
         assert_eq!(stack[2].register, REG_STACK_DIRECTION);
         assert_eq!(stack[2].data[1], 1);
-        assert!(set_zone(0, MODE_OFF, &config(1, 0)).unwrap().is_empty());
-        assert!(set_zone(0, 0x09, &config(1, 0)).unwrap().is_empty());
+        assert_eq!(set_zone(0, MODE_OFF, &config(1, 0)).unwrap(), []);
+        assert_eq!(set_zone(0, 0x09, &config(1, 0)).unwrap(), []);
         assert_eq!(
             set_zone(4, MODE_STATIC, &config(1, 0)),
             Err(PrepareError::Zone)
@@ -950,7 +950,7 @@ mod tests {
             data: &[u8],
         ) -> Result<(), Self::Error> {
             assert_eq!(address, ADDRESS);
-            assert!(!data.is_empty());
+            assert_ne!(data, []);
             self.count += 1;
             if self.fail { Err("nack") } else { Ok(()) }
         }

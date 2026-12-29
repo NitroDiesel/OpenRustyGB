@@ -4,6 +4,8 @@
 pub enum Effect {
     Solid,
     Breathe,
+    /// Blend from the base color to this color and back over one period.
+    Alternating([u8; 3]),
     Spectrum,
 }
 
@@ -45,15 +47,23 @@ impl Lighting {
         }
         let period = self.period_ms;
         let phase = u32::try_from(elapsed_ms % u64::from(period)).unwrap_or_default();
-        let mut gain = u32::from(self.brightness);
+        let gain = u32::from(self.brightness);
         let color = match self.effect {
             Effect::Solid => self.color,
-            Effect::Breathe => {
-                // Smoothstep the distance from the midpoint. Both ends are fully lit.
+            Effect::Breathe | Effect::Alternating(_) => {
+                // Smoothstep between endpoints, applying brightness before the only
+                // channel rounding. Breathing is the same curve with a black midpoint.
+                let other = match self.effect {
+                    Effect::Alternating(rgb) => rgb,
+                    _ => [0; 3],
+                };
                 let x = phase.abs_diff(period - phase) * 1000 / period;
-                let envelope = (x * x * (3000 - 2 * x) + 500_000) / 1_000_000;
-                gain *= envelope;
-                self.color
+                let weight = (x * x * (3000 - 2 * x) + 500_000) / 1_000_000;
+                return std::array::from_fn(|i| {
+                    let mix =
+                        u32::from(self.color[i]) * weight + u32::from(other[i]) * (1000 - weight);
+                    u8::try_from((mix * gain + 50_000) / 100_000).unwrap_or_default()
+                });
             }
             Effect::Spectrum => {
                 let step = phase * 6;
@@ -69,20 +79,35 @@ impl Lighting {
                 }
             }
         };
-        let scale = if self.effect == Effect::Breathe {
-            100_000
-        } else {
-            100
-        };
-        color.map(|value| {
-            u8::try_from((u32::from(value) * gain + scale / 2) / scale).unwrap_or_default()
-        })
+        color.map(|value| u8::try_from((u32::from(value) * gain + 50) / 100).unwrap_or_default())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alternating_uses_both_colors_and_returns_to_the_start() {
+        let mut light = Lighting {
+            effect: Effect::Alternating([0, 255, 7]),
+            color: [255, 0, 7],
+            period_ms: 4000,
+            brightness: 100,
+        };
+        assert_eq!(light.sample(0), light.color);
+        assert_eq!(light.sample(1000), [128, 128, 7]);
+        assert_eq!(light.sample(2000), [0, 255, 7]);
+        assert_eq!(light.sample(3000), light.sample(1000));
+        assert_eq!(light.sample(4000), light.color);
+        light.brightness = 50;
+        assert_eq!(light.sample(2000), [0, 128, 4]);
+        assert_eq!(light.sample(1000), [64, 64, 4]);
+        light.period_ms = 501;
+        assert_eq!(light.sample(u64::MAX), light.sample(u64::MAX % 501));
+        light.brightness = 0;
+        assert_eq!(light.sample(178), [0; 3]);
+    }
 
     #[test]
     fn sampling_stays_in_phase_and_applies_brightness_once() {

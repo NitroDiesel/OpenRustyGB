@@ -492,8 +492,8 @@ mod tests {
                 0x00, 0x00, 0x00, 0x00, 0x0F, 0x08, 0x20, 0x0F, 0x08, 0x10, 0x01
             ]
         );
-        assert!(mode_ops(0x2E, 4).is_empty());
-        assert!(mode_ops(0x2E, -1).is_empty());
+        assert_eq!(mode_ops(0x2E, 4), []);
+        assert_eq!(mode_ops(0x2E, -1), []);
         assert_eq!(
             SuperIoMode::from_name("direct").unwrap().value(),
             MODE_STATIC
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn detection_enters_both_ports_only_for_the_manufacturer() {
-        assert!(detection_ops("Gigabyte").is_empty());
+        assert_eq!(detection_ops("Gigabyte"), []);
         let ops = detection_ops(MANUFACTURER);
         assert_eq!(
             ops.iter()

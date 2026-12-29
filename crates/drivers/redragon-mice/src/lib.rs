@@ -28,7 +28,7 @@ const fn model(name: &'static str, product_id: u16) -> RedragonModel {
     }
 }
 
-pub const MODELS: [RedragonModel; 11] = [
+pub const MODELS: [RedragonModel; 12] = [
     model("Redragon M711 Cobra", 0xFC30),
     model("Redragon M715 Dagger", 0xFC39),
     model("Redragon M716 Inquisitor", 0xFC3A),
@@ -40,6 +40,7 @@ pub const MODELS: [RedragonModel; 11] = [
     model("Redragon M987 Reaping", 0xFC69),
     model("Redragon M921 Azzinoth", 0xFC40),
     model("Redragon M711-FPS-1 Cobra FPS", 0xFC62),
+    model("Redragon M901-K-2 Perdition", 0xFC5E),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -702,4 +702,28 @@ pub static DETECTORS: &[Detector] = &[
         subsystem_device: 0x413E,
         address: 0x71,
     },
+    Detector {
+        name: "Gigabyte GeForce RTX 2080 Windforce",
+        vendor: 0x10DE,
+        device: 0x1E82,
+        subsystem_vendor: 0x1458,
+        subsystem_device: 0x37C1,
+        address: 0x47,
+    },
+    Detector {
+        name: "Gigabyte GeForce RTX 4060 Ti AERO OC",
+        vendor: 0x10DE,
+        device: 0x2803,
+        subsystem_vendor: 0x1458,
+        subsystem_device: 0x4113,
+        address: 0x71,
+    },
+    Detector {
+        name: "Gigabyte GeForce RTX 4070 Ti SUPER AERO OC",
+        vendor: 0x10DE,
+        device: 0x2705,
+        subsystem_vendor: 0x1458,
+        subsystem_device: 0x413F,
+        address: 0x71,
+    },
 ];

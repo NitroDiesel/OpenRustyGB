@@ -283,7 +283,7 @@ fn underglow_modes_leave_the_backlight_alone() {
     // The underglow layer is already off in the stored settings.
     let mut keyboard = MarsbackM1::new(FakeKeyboard::default());
     keyboard.set_underglow(&Underglow::Off).unwrap();
-    assert!(after_settings_read(&keyboard.io).is_empty());
+    assert_eq!(after_settings_read(&keyboard.io).len(), 0);
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn effects_reject_invalid_parameters_and_zones() {
         }),
         Err(M1Error::WrongZone)
     ));
-    assert!(keyboard.io.sent.is_empty());
+    assert_eq!(keyboard.io.sent.len(), 0);
 }
 
 #[test]

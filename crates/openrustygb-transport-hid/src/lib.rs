@@ -214,6 +214,40 @@ impl<const OPEN_N: usize, const REPORT_N: usize> TimedInputReader<REPORT_N> for 
     }
 }
 
+impl<const OPEN: usize> openrustygb_driver_api::LightingIo for HidOutput<OPEN> {
+    fn output<const N: usize>(&mut self, bytes: [u8; N]) -> std::io::Result<()> {
+        openrustygb_driver_api::write_exact(self, &OutputReport::from_array(bytes))
+            .map_err(std::io::Error::other)
+    }
+    fn feature<const N: usize>(&mut self, bytes: [u8; N]) -> std::io::Result<()> {
+        self.send_feature_report(&OutputReport::from_array(bytes))
+            .map_err(std::io::Error::other)
+    }
+    fn get<const N: usize>(&mut self, id: u8) -> std::io::Result<[u8; N]> {
+        let mut report = [0; N];
+        let Some(first) = report.first_mut() else {
+            return Err(std::io::Error::other("empty feature report"));
+        };
+        *first = id;
+        let n = self
+            .get_feature_report(&mut report)
+            .map_err(std::io::Error::other)?;
+        if n != N || report[0] != id {
+            return Err(std::io::Error::other(
+                "unexpected feature report length or ID",
+            ));
+        }
+        Ok(report)
+    }
+    fn read<const N: usize>(&mut self, buf: &mut [u8; N], ms: i32) -> std::io::Result<usize> {
+        self.read_input_timeout(buf, ms)
+            .map_err(std::io::Error::other)
+    }
+    fn delay(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

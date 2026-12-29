@@ -911,7 +911,7 @@ mod tests {
                 actual: KEYBOARD_Z15_LEDS
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -972,7 +972,7 @@ mod tests {
                 WriteError::Report(ReportError::ColorCount { expected: 3, actual }) if actual == count
             ));
         }
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
         apply_direct_mouse(&mut writer, MouseModel::X20Wired, 100, 0, &colors).unwrap();
         assert_eq!(writer.reports.len(), 3);
     }
@@ -1007,7 +1007,7 @@ mod tests {
                 WriteError::Report(ReportError::ColorCount { expected: 4, actual }) if actual == count
             ));
         }
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]

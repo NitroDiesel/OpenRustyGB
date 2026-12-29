@@ -509,7 +509,9 @@ fn multi_packet(payload: &[u8], packet_index: u8) -> Vec<[u8; OUTPUT_REPORT_LEN]
     if remainder != 0 {
         data.resize(data.len() + 64 - remainder, 0);
     }
-    data.chunks_exact(64)
+    data.as_chunks::<64>()
+        .0
+        .iter()
         .map(|chunk| {
             let mut report = [0_u8; OUTPUT_REPORT_LEN];
             report[1..].copy_from_slice(chunk);

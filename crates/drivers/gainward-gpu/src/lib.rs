@@ -576,7 +576,7 @@ mod tests {
         };
         assert!(!identity_present(&mut absent, ADDRESS_V1));
         assert_eq!(absent.quick_values, vec![0]);
-        assert!(absent.reads.is_empty());
+        assert_eq!(absent.reads, []);
         let mut present = Bus {
             quick: -1,
             ..Bus::default()
@@ -584,8 +584,8 @@ mod tests {
         assert!(identity_present(&mut present, ADDRESS_V1));
         let mut other = Bus::default();
         assert!(!identity_present(&mut other, 0x50));
-        assert!(other.quick_values.is_empty());
-        assert!(other.reads.is_empty());
+        assert_eq!(other.quick_values, []);
+        assert_eq!(other.reads, []);
 
         let mut v2 = Bus {
             script: vec![Ok(0x00), Ok(0x04)],
@@ -621,8 +621,8 @@ mod tests {
         at(v1[0], 0x03, 0x11);
         at(v1[3], 0x06, 0xFF);
         at(v1[4], 0x03, 0x44);
-        assert!(v1_colors(&[]).is_empty());
-        assert!(v1_mode_update().is_empty());
+        assert_eq!(v1_colors(&[]), []);
+        assert_eq!(v1_mode_update(), []);
 
         let leds = v2_leds(&[primary]);
         assert_eq!(leds.len(), 6);
@@ -630,7 +630,7 @@ mod tests {
         at(leds[3], 0xE0, 0x00);
         at(leds[4], 0x60, V2_STATIC_SOFTWARE);
         at(leds[5], 0xE2, V2_LED_SPEED);
-        assert!(v2_leds(&[]).is_empty());
+        assert_eq!(v2_leds(&[]), []);
 
         let breathing =
             v2_mode_update(1, 0x1324, 1, &[primary, secondary, color(1, 1, 1)]).unwrap();

@@ -301,7 +301,7 @@ mod tests {
         let mut io = BulkCapture { writes: Vec::new() };
         let error = apply_direct(&mut io, &[Rgb8::BLACK]).unwrap_err();
         assert!(matches!(error, Error::ColorCount(1)));
-        assert!(io.writes.is_empty());
+        assert_eq!(io.writes, []);
     }
 
     #[test]

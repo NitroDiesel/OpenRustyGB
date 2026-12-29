@@ -209,7 +209,7 @@ mod tests {
         let device = ConfiguredDevice::new("Configured", "r/", "g/", "b/", "");
         let model = device.description();
         assert_eq!(model.name, "Configured");
-        assert!(model.vendor.is_empty());
+        assert_eq!(model.vendor, "");
         assert_eq!(model.description, DESCRIPTION);
         assert_eq!(model.device_type, DeviceType::LedStrip);
         assert_eq!(model.modes.len(), 1);

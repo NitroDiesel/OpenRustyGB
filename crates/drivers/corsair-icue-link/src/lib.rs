@@ -969,7 +969,7 @@ mod tests {
         let mut fake = Fake::default();
         let error = apply_direct(&mut fake, &[qx()], 1, &[Rgb8::BLACK; 34]).unwrap_err();
         assert!(matches!(error, Error::Report(ReportError::Mode(1))));
-        assert!(fake.writes.is_empty());
+        assert_eq!(fake.writes.len(), 0);
 
         let error = apply_direct(&mut fake, &[qx()], MODE_DIRECT, &[Rgb8::BLACK]).unwrap_err();
         assert!(matches!(
@@ -979,7 +979,7 @@ mod tests {
                 actual: 1
             })
         ));
-        assert!(fake.writes.is_empty());
+        assert_eq!(fake.writes.len(), 0);
         assert!(direct_color_reports(MODE_DIRECT, &[Rgb8::BLACK; 2], 1).is_err());
     }
 
@@ -1108,7 +1108,7 @@ mod tests {
         assert_eq!(titan_layout.zone_names[0], "iCUE LINK TITAN 240");
         assert_eq!(titan_layout.led_count(), 44);
         let lcd_only = zone_layout(&[lcd()]);
-        assert!(lcd_only.zone_names.is_empty());
+        assert_eq!(lcd_only.zone_names.len(), 0);
         assert_eq!(zone_layout(&[qx()]).led_count(), 34);
         let two_aios = zone_layout(&[h100i(), titan(), lcd()]);
         assert_eq!(
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(hub.modes[0].name, "Direct");
         assert_eq!(hub.modes[0].value, 0);
         assert_eq!(hub.modes[0].color_mode, ModeColorMode::PerLed);
-        assert!(hub.zone_names.is_empty());
+        assert_eq!(hub.zone_names.len(), 0);
         let with_qx = description_for_endpoints(&[qx()]);
         assert_eq!(with_qx.zone_names, ["iCUE LINK QX RGB"]);
         assert_eq!(with_qx.led_names.len(), 34);

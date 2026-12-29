@@ -1,7 +1,7 @@
-//! Palit `GeForce` GTX 10-series GPU lighting (native `PalitGPUController`).
+//! Palit, Gainward and partner GPU lighting.
 //!
-//! Detection is an NVIDIA PCI ID plus `SMBus` port 1 and the `PALIT` identity
-//! bytes. Direct is one I2C block write. This crate does not open a bus.
+//! Both versions require port 1. Only V1 uses the `PALIT` identity check
+//! and block write. V2 uses ordered byte writes at a different address.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +12,7 @@ use openrustygb_driver_api::I2cBlock;
 
 pub const NVIDIA_VENDOR: u16 = 0x10DE;
 pub const I2C_ADDRESS: u8 = 0x08;
+pub const V2_ADDRESS: u8 = 0x49;
 pub const GPU_I2C_PORT: u8 = 1;
 pub const IDENTITY_BASE: u8 = 0x07;
 pub const IDENTITY: &[u8; 5] = b"PALIT";
@@ -40,13 +41,412 @@ const fn palit(name: &'static str, device: u16) -> Detector {
     }
 }
 
+const fn board(
+    name: &'static str,
+    device: u16,
+    subsystem_vendor: u16,
+    subsystem_device: u16,
+    i2c_address: u8,
+) -> Detector {
+    Detector {
+        name,
+        vendor: NVIDIA_VENDOR,
+        device,
+        subsystem_vendor,
+        subsystem_device,
+        i2c_address,
+    }
+}
+
 /// Native `REGISTER_I2C_PCI_DETECTOR` rows.
-pub const DETECTORS: [Detector; 5] = [
+pub const DETECTORS: [Detector; 69] = [
     palit("Palit GeForce GTX 1060", 0x1C03),
     palit("Palit GeForce GTX 1070", 0x1B81),
     palit("Palit GeForce GTX 1070 Ti", 0x1B82),
     palit("Palit GeForce GTX 1080", 0x1B80),
     palit("Palit GeForce GTX 1080 Ti", 0x1B06),
+    board(
+        "Gainward GeForce GTX 1080 Phoenix",
+        0x1B80,
+        0x10B0,
+        0x1B80,
+        0x08,
+    ),
+    board(
+        "Gainward GeForce GTX 1080 Ti Phoenix",
+        0x1B06,
+        0x10B0,
+        0x1B06,
+        0x08,
+    ),
+    board(
+        "Gainward GeForce GTX 1660 SUPER Ghost",
+        0x21C4,
+        0x10DE,
+        0x21C4,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 2070 SUPER Phantom",
+        0x1E84,
+        0x10B0,
+        0x1E84,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 2080 Phoenix GS",
+        0x1E82,
+        0x10B0,
+        0x1E87,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3060 Pegasus 12G",
+        0x2503,
+        0x10DE,
+        0x2503,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3070 Phantom",
+        0x2484,
+        0x10B0,
+        0xF279,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3070 Phoenix",
+        0x2484,
+        0x10B0,
+        0x2484,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3070 Ti Phoenix",
+        0x2482,
+        0x10B0,
+        0x2482,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3080 Phoenix",
+        0x2206,
+        0x10B0,
+        0x2206,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3080 Ti Phoenix",
+        0x2208,
+        0x10B0,
+        0x2208,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3090 Phoenix",
+        0x2204,
+        0x10B0,
+        0x2204,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 3090 Ti Phantom",
+        0x2203,
+        0x10B0,
+        0xF295,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 4080 Phantom GS",
+        0x2704,
+        0x10B0,
+        0xF297,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 4090 Phantom",
+        0x2684,
+        0x10B0,
+        0xF297,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 5070 Ti Phoenix",
+        0x2C05,
+        0x10B0,
+        0xF323,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 5070 Ti Phoenix-S",
+        0x2C05,
+        0x10B0,
+        0xF333,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 5080 Phoenix",
+        0x2C02,
+        0x10B0,
+        0xF323,
+        0x49,
+    ),
+    board(
+        "Gainward GeForce RTX 5090 Phantom GS",
+        0x2B85,
+        0x10B0,
+        0xF319,
+        0x49,
+    ),
+    board(
+        "NVIDIA GeForce RTX 2060 SUPER",
+        0x1F08,
+        0x10DE,
+        0x1F08,
+        0x49,
+    ),
+    board(
+        "NVIDIA GeForce RTX 2080 SUPER",
+        0x1E81,
+        0x10DE,
+        0x1E81,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 2060 XLR8 OC EDITION",
+        0x1E89,
+        0x196E,
+        0x1363,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3060 XLR8 Revel EPIC-X",
+        0x2503,
+        0x196E,
+        0x138E,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3070 Ti XLR8 Gaming REVEL EPIC-X",
+        0x2482,
+        0x196E,
+        0x138C,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3070 XLR8 Revel EPIC-X",
+        0x2484,
+        0x196E,
+        0x136E,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3070 XLR8 Revel EPIC-X LHR",
+        0x2488,
+        0x196E,
+        0x138A,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3080 Ti XLR8 Revel EPIC-X",
+        0x2208,
+        0x196E,
+        0x1385,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3080 XLR8 Revel EPIC-X",
+        0x2206,
+        0x196E,
+        0x136B,
+        0x49,
+    ),
+    board(
+        "PNY GeForce RTX 3090 XLR8 Revel EPIC-X",
+        0x2204,
+        0x196E,
+        0x136A,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 2070 SUPER Jetstream",
+        0x1E84,
+        0x10DE,
+        0x1E84,
+        0x49,
+    ),
+    board("Palit GeForce RTX 3060", 0x2503, 0x1569, 0x2503, 0x49),
+    board("Palit GeForce RTX 3060 LHR", 0x2504, 0x1569, 0x2504, 0x49),
+    board("Palit GeForce RTX 3060 Ti", 0x2486, 0x1569, 0x2486, 0x49),
+    board(
+        "Palit GeForce RTX 3060 Ti Dual",
+        0x2486,
+        0x10DE,
+        0x2486,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 3060 Ti LHR",
+        0x2489,
+        0x1569,
+        0x2489,
+        0x49,
+    ),
+    board("Palit GeForce RTX 3070", 0x2484, 0x1569, 0x2484, 0x49),
+    board(
+        "Palit GeForce RTX 3070 Gamerock LHR",
+        0x2488,
+        0x1569,
+        0xF278,
+        0x49,
+    ),
+    board("Palit GeForce RTX 3070 LHR", 0x2488, 0x1569, 0x2488, 0x49),
+    board("Palit GeForce RTX 3070 Ti", 0x2482, 0x1569, 0xF278, 0x49),
+    board(
+        "Palit GeForce RTX 3070 Ti GamingPro",
+        0x2482,
+        0x1569,
+        0x2482,
+        0x49,
+    ),
+    board("Palit GeForce RTX 3080", 0x2206, 0x1569, 0x2206, 0x49),
+    board(
+        "Palit GeForce RTX 3080 12GB GamingPro",
+        0x220A,
+        0x1569,
+        0x220A,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 3080 Gamerock",
+        0x2206,
+        0x1569,
+        0xF278,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 3080 Gamerock LHR",
+        0x2216,
+        0x1569,
+        0xF278,
+        0x49,
+    ),
+    board("Palit GeForce RTX 3080 LHR", 0x2216, 0x1569, 0x2216, 0x49),
+    board("Palit GeForce RTX 3080 Ti", 0x2208, 0x1569, 0x2208, 0x49),
+    board(
+        "Palit GeForce RTX 3080 Ti Gamerock",
+        0x2208,
+        0x1569,
+        0xF278,
+        0x49,
+    ),
+    board("Palit GeForce RTX 3090", 0x2204, 0x1569, 0x2204, 0x49),
+    board(
+        "Palit GeForce RTX 3090 Gamerock",
+        0x2204,
+        0x1569,
+        0xF278,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 3090 Ti Gamerock",
+        0x2203,
+        0x1569,
+        0xF294,
+        0x49,
+    ),
+    board("Palit GeForce RTX 4070 Ti", 0x2782, 0x1569, 0xF296, 0x49),
+    board(
+        "Palit GeForce RTX 4070 Ti Gamerock",
+        0x2782,
+        0x1569,
+        0xF294,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 4070 Ti SUPER GamingPro",
+        0x2705,
+        0x1569,
+        0xF298,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 4080 GamingPro",
+        0x2704,
+        0x1569,
+        0xF298,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 4080 SUPER GamingPro",
+        0x2702,
+        0x1569,
+        0xF298,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 4090 Gamerock",
+        0x2684,
+        0x1569,
+        0xF296,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5060 Ti White OC 16GB",
+        0x2D04,
+        0x1569,
+        0xF330,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5070 GamingPro",
+        0x2F04,
+        0x1569,
+        0xF324,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5070 Ti GameRock",
+        0x2C05,
+        0x1569,
+        0xF320,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5070 Ti GamingPro",
+        0x2C05,
+        0x1569,
+        0xF322,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5070 Ti GamingPro-S",
+        0x2C05,
+        0x1569,
+        0xF332,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5080 GameRock",
+        0x2C02,
+        0x1569,
+        0xF320,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5080 GamingPro",
+        0x2C02,
+        0x1569,
+        0xF322,
+        0x49,
+    ),
+    board(
+        "Palit GeForce RTX 5090 Gamerock",
+        0x2B85,
+        0x1569,
+        0xF318,
+        0x49,
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -130,6 +530,19 @@ pub const fn direct_block(color: Rgb8) -> [u8; 4] {
     [color.r, color.g, color.b, 0xFF]
 }
 
+/// Register/value pairs, in wire order, for V2 software-controlled static RGB.
+#[must_use]
+pub const fn v2_direct(color: Rgb8) -> [(u8, u8); 6] {
+    [
+        (0x6C, color.r),
+        (0x6D, color.g),
+        (0x6E, color.b),
+        (0xE0, 0),
+        (0x60, 1),
+        (0xE2, 2),
+    ]
+}
+
 /// Writes one Direct block. A bad color count does not touch the bus.
 ///
 /// # Errors
@@ -195,8 +608,24 @@ mod tests {
     }
 
     #[test]
+    fn v2_uses_byte_registers_and_does_not_share_v1_identity() {
+        let card = match_detector(PciIds {
+            vendor: NVIDIA_VENDOR,
+            device: 0x21C4,
+            subsystem_vendor: NVIDIA_VENDOR,
+            subsystem_device: 0x21C4,
+        })
+        .unwrap();
+        assert_eq!(card.i2c_address, V2_ADDRESS);
+        assert_eq!(
+            v2_direct(Rgb8::new(4, 5, 6)),
+            [(108, 4), (109, 5), (110, 6), (224, 0), (96, 1), (226, 2)]
+        );
+    }
+
+    #[test]
     fn pci_rows_match_native_ids_and_reject_other_subsystem() {
-        assert_eq!(DETECTORS.len(), 5);
+        assert_eq!(DETECTORS.len(), 69);
         let gtx1080 = match_detector(PciIds {
             vendor: NVIDIA_VENDOR,
             device: 0x1B80,
@@ -234,7 +663,7 @@ mod tests {
         };
         let error = read_identity(&mut bus, 0, I2C_ADDRESS).expect_err("port");
         assert!(matches!(error, Error::Port(1)));
-        assert!(bus.reads.is_empty());
+        assert_eq!(bus.reads, []);
         let bytes = read_identity(&mut bus, GPU_I2C_PORT, I2C_ADDRESS).expect("read");
         assert!(identity_matches(&bytes));
         assert_eq!(
@@ -259,7 +688,7 @@ mod tests {
         let mut bus = Bus::default();
         let error = apply_direct(&mut bus, I2C_ADDRESS, &[]).expect_err("empty");
         assert!(matches!(error, Error::ColorCount(0)));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
         apply_direct(&mut bus, I2C_ADDRESS, &[Rgb8::new(1, 2, 3)]).expect("write");
         assert_eq!(bus.writes, vec![(0x08, LED_REGISTER, vec![1, 2, 3, 0xFF])]);
     }

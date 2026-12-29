@@ -342,7 +342,7 @@ mod tests {
         let mut output = Recorder::default();
         drop(HostLighting::new(&mut output));
         HostLighting::new(&mut output).release().unwrap();
-        assert!(output.writes.is_empty());
+        assert_eq!(output.writes.len(), 0);
     }
 
     #[test]

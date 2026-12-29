@@ -549,9 +549,9 @@ mod tests {
         assert!(found.iter().all(|candidate| candidate.invert));
         assert_eq!(found[0].code, "7C02");
         assert_eq!(found[0].name, "MSI ABC7C02DEF");
-        assert!(detect("ASUS", "ABC7C02DEF", &chips).is_empty());
-        assert!(detect(MANUFACTURER_SHORT, "no-board", &chips).is_empty());
-        assert!(
+        assert_eq!(detect("ASUS", "ABC7C02DEF", &chips), []);
+        assert_eq!(detect(MANUFACTURER_SHORT, "no-board", &chips), []);
+        assert_eq!(
             detect(
                 MANUFACTURER_PERIOD,
                 "7A40",
@@ -559,8 +559,8 @@ mod tests {
                     address: 0x2E,
                     device_id: 0xD358,
                 }]
-            )
-            .is_empty()
+            ),
+            []
         );
     }
 
@@ -652,7 +652,7 @@ mod tests {
             parse_sio_address("zz"),
             Err(PrepareError::AddressText)
         ));
-        assert!(port.log.is_empty());
+        assert_eq!(port.log, []);
 
         let plan = prepare_direct(0x4E, true, &color).expect("plan");
         assert_eq!(plan.address, 0x4E);

@@ -162,11 +162,11 @@ fn partial_progress_does_not_hide_other_failures() {
 #[test]
 fn only_unconfigured_devices_offer_configurations() {
     assert_eq!(unconfigured_values(false, 2, vec![3, 1]), [3, 1]);
-    assert!(unconfigured_values(true, 1, vec![1]).is_empty());
+    assert_eq!(unconfigured_values(true, 1, vec![1]), []);
     // An unreadable descriptor could belong to the active configuration.
-    assert!(unconfigured_values(false, 2, vec![1]).is_empty());
-    assert!(unconfigured_values(false, 1, vec![0]).is_empty());
-    assert!(unconfigured_values(false, 0, vec![]).is_empty());
+    assert_eq!(unconfigured_values(false, 2, vec![1]), []);
+    assert_eq!(unconfigured_values(false, 1, vec![0]), []);
+    assert_eq!(unconfigured_values(false, 0, vec![]), []);
 }
 
 #[test]

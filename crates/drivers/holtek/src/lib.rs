@@ -6,6 +6,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod v70;
+
+/// A1E8 lighting changes require a profile read and write.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[(
+    HidDeviceMatch {
+        vendor_id: HOLTEK_VID,
+        product_id: 0xA1E8,
+        interface_number: Some(2),
+        usage_page: Some(0xFF00),
+        usage: Some(0xFF00),
+    },
+    "Motospeed V70",
+)];
+
 use std::fmt;
 
 use openrustygb_domain::{
@@ -29,13 +44,26 @@ pub const A070_MATCH: HidDeviceMatch = HidDeviceMatch {
     usage: Some(2),
 };
 
-/// `REGISTER_HID_DETECTOR_IPU` interface `2`, usage page `0xFF00`, usage `0xFF00`.
-pub const A1FA_MATCH: HidDeviceMatch = HidDeviceMatch {
+// The wrapped Linux and macOS detector matches the lighting interface alone.
+// Its usage fields can be absent, especially on interfaces without endpoints.
+const A1FA_INTERFACE: HidDeviceMatch = HidDeviceMatch {
     vendor_id: HOLTEK_VID,
     product_id: A1FA_PID,
     interface_number: Some(2),
+    usage_page: None,
+    usage: None,
+};
+const A1FA_WINDOWS: HidDeviceMatch = HidDeviceMatch {
     usage_page: Some(0xFF00),
     usage: Some(0xFF00),
+    ..A1FA_INTERFACE
+};
+
+/// Match the platform's A1FA collection while preserving the Windows usage checks.
+pub const A1FA_MATCH: HidDeviceMatch = if cfg!(windows) {
+    A1FA_WINDOWS
+} else {
+    A1FA_INTERFACE
 };
 
 pub const MATCHES: [HidDeviceMatch; 2] = [A070_MATCH, A1FA_MATCH];
@@ -541,9 +569,26 @@ mod tests {
         assert_eq!(Model::Mousemat.matcher(), A1FA_MATCH);
         assert_eq!(match_model(&endpoint(A070_PID, 2, 0xFF00, 2)), None);
         assert_eq!(match_model(&endpoint(A070_PID, 1, 0xFF00, 1)), None);
-        assert_eq!(match_model(&endpoint(A1FA_PID, 2, 0xFF00, 2)), None);
         assert_eq!(match_model(&endpoint(A1FA_PID, 1, 0xFF00, 0xFF00)), None);
         assert_eq!(match_model(&endpoint(0xA071, 1, 0xFF00, 2)), None);
+    }
+
+    #[test]
+    fn mousemat_usage_is_required_only_on_windows() {
+        for mat in [
+            endpoint(A1FA_PID, 2, 0, 0),
+            endpoint(A1FA_PID, 2, 0xFF00, 2),
+        ] {
+            assert!(A1FA_INTERFACE.matches(&mat));
+            assert!(!A1FA_WINDOWS.matches(&mat));
+            assert_eq!(
+                match_model(&mat),
+                (!cfg!(windows)).then_some(Model::Mousemat)
+            );
+        }
+        let wrong_interface = endpoint(A1FA_PID, 1, 0, 0);
+        assert!(!A1FA_INTERFACE.matches(&wrong_interface));
+        assert!(!A1FA_WINDOWS.matches(&wrong_interface));
     }
 
     #[test]
@@ -580,7 +625,7 @@ mod tests {
                 actual: 0
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
         let error = write_a070_color(&mut writer, &[Rgb8::BLACK, Rgb8::new(1, 2, 3)]).unwrap_err();
         assert!(matches!(
             error,
@@ -589,7 +634,7 @@ mod tests {
                 actual: 2
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]
@@ -601,7 +646,7 @@ mod tests {
                 matches!(error, WriteError::Report(ReportError::Mode(rejected)) if rejected == mode)
             );
         }
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
         write_a070_mode(&mut writer, A070_MODE_BREATHING_MEDIUM).unwrap();
         assert_eq!(writer.reports.len(), 1);
     }
@@ -683,7 +728,7 @@ mod tests {
                 mode: A1FA_MODE_STATIC
             })
         ));
-        assert!(writer.reports.is_empty());
+        assert_eq!(writer.reports.len(), 0);
     }
 
     #[test]

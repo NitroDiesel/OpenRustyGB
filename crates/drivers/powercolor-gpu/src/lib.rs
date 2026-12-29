@@ -449,7 +449,7 @@ pub const V2_MODES: [ModeSpec; 11] = [
 ];
 
 /// Eleven PCI rows.
-pub const CARDS: [PciCard; 11] = [
+pub const CARDS: [PciCard; 12] = [
     card("PowerColor Red Devil RX5700", 0x731F, 0x2399, Protocol::V1),
     card(
         "PowerColor Red Devil RX5700XT",
@@ -506,6 +506,12 @@ pub const CARDS: [PciCard; 11] = [
         Protocol::V2,
     ),
     card("PowerColor Red Devil RX9070", 0x7550, 0x2436, Protocol::V2),
+    card(
+        "PowerColor Red Devil RX7800XT",
+        0x747E,
+        0x2427,
+        Protocol::V2,
+    ),
 ];
 
 fn named<'a>(modes: &'a [ModeSpec], name: &str) -> Option<&'a ModeSpec> {
@@ -802,7 +808,7 @@ mod tests {
 
     #[test]
     fn pci_rows_and_magic_identity() {
-        assert_eq!(CARDS.len(), 11);
+        assert_eq!(CARDS.len(), 12);
         assert_eq!(CARDS[0].protocol, super::Protocol::V1);
         assert!(!v1_has_sync(CARDS[0].device));
         assert_eq!(CARDS[0].device, NAVI10);

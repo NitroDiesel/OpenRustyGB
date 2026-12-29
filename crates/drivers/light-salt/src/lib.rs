@@ -1500,8 +1500,8 @@ mod tests {
             Some("STM32 Custom HID"),
         );
         assert_eq!(query_identity(&endpoint, &mut io).unwrap(), None);
-        assert!(io.writes.is_empty());
-        assert!(io.timeouts.is_empty());
+        assert_eq!(io.writes.len(), 0);
+        assert_eq!(io.timeouts, []);
     }
 
     #[test]
@@ -1761,7 +1761,7 @@ mod tests {
                 speed: 0
             })
         ));
-        assert!(writer.writes.is_empty());
+        assert_eq!(writer.writes.len(), 0);
     }
 
     #[test]

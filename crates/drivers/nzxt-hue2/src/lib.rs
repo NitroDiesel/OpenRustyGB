@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod plus;
+
+/// The 2024 Plus protocol uses 512-byte packets and can save settings.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] =
+    &[(matcher(0x3014), "NZXT Kraken 2024 Plus")];
+
 use std::fmt;
 
 use openrustygb_domain::{

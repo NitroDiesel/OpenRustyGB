@@ -25,18 +25,21 @@ const fn model(name: &'static str, product_id: u16) -> AsusMonitorModel {
         matcher: HidDeviceMatch {
             vendor_id: 0x0B05,
             product_id,
-            interface_number: Some(1),
+            interface_number: Some(if product_id == 0x1AC8 { 2 } else { 1 }),
             usage_page: Some(0xFF72),
             usage: Some(0x00A1),
         },
     }
 }
 
-pub const MODELS: [AsusMonitorModel; 4] = [
+pub const MODELS: [AsusMonitorModel; 7] = [
     model("Asus ROG STRIX XG27AQDMG", 0x1BA3),
     model("Asus ROG STRIX XG27UCG", 0x1BB4),
     model("Asus ROG SWIFT PG32UCDM", 0x1B2B),
     model("Asus ROG SWIFT PG32UCDMR", 0x1C9B),
+    model("Asus ROG STRIX XG27ACDNG", 0x1BC9),
+    model("Asus ROG SWIFT PG32UCDP", 0x1BCA),
+    model("Asus ROG Aura Monitor Light Bar", 0x1AC8),
 ];
 
 #[derive(Debug)]
@@ -272,10 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn all_four_models_require_the_exact_interface_and_usage() {
+    fn all_models_require_the_exact_interface_and_usage() {
         for model in MODELS {
             assert_eq!(
-                match_model(&endpoint(model.matcher.product_id, 1, 0xFF72, 0xA1)),
+                match_model(&endpoint(
+                    model.matcher.product_id,
+                    model.matcher.interface_number.unwrap(),
+                    0xFF72,
+                    0xA1
+                )),
                 Some(model)
             );
         }

@@ -354,12 +354,12 @@ mod tests {
             apply_color(&mut bus, 0, I2C_ADDRESS, &[color]),
             Err(Error::Port(1))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
         assert!(matches!(
             apply_color(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, &[]),
             Err(Error::ColorCount(0))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         apply_color(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, &[color]).expect("color");
         assert_eq!(

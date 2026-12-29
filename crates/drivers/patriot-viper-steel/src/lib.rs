@@ -238,7 +238,7 @@ mod tests {
             apply_led(&mut bus, I2C_ADDRESS, 5, color),
             Err(Error::Led(5))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
         apply_led(&mut bus, I2C_ADDRESS, 1, color).expect("led");
         assert_eq!(bus.writes, vec![(0x77, 0x18, 0x11), (0x77, 0x22, 0x33)]);
     }
@@ -261,7 +261,7 @@ mod tests {
             apply_direct(&mut bus, I2C_ADDRESS, &colors[..4]),
             Err(Error::ColorCount(4))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
         apply_direct(&mut bus, I2C_ADDRESS, &colors).expect("direct");
         assert_eq!(bus.writes.len(), 10);
         assert_eq!(bus.writes[0], (0x77, 0x17, 1));

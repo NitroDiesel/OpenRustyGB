@@ -42,6 +42,8 @@ pub const M55_RGB_PRO_PID: u16 = 0x1B70;
 pub const M65_RGB_ULTRA_WIRED_PID: u16 = 0x1B9E;
 pub const M65_RGB_ULTRA_WIRELESS_PID: u16 = 0x1BB5;
 pub const M75_GAMING_MOUSE_PID: u16 = 0x1BF0;
+pub const SLIPSTREAM_IRONCLAW_SE_PID: u16 = 0x2B00;
+pub const SLIPSTREAM_M75_PID: u16 = 0x1BDC;
 pub const SLIPSTREAM_WIRELESS_PID1: u16 = 0x1BA6;
 pub const SLIPSTREAM_WIRELESS_V2_PID1: u16 = 0x1B66;
 pub const SLIPSTREAM_WIRELESS_PID2: u16 = 0x1B65;
@@ -190,6 +192,38 @@ const M65_WIRELESS_ZONES: [Zone; 2] = [
         leds: 1,
     },
 ];
+const M75_WIRELESS_ZONES: [Zone; 2] = [
+    Zone::Linear {
+        name: "Logo",
+        leds: 1,
+    },
+    Zone::Linear {
+        name: "Bottom",
+        leds: 1,
+    },
+];
+const SCIMITAR_ELITE_ZONES: [Zone; 5] = [
+    Zone::Linear {
+        name: "Logo",
+        leds: 1,
+    },
+    Zone::Linear {
+        name: "Scroll Wheel",
+        leds: 1,
+    },
+    Zone::Linear {
+        name: "Front Right",
+        leds: 1,
+    },
+    Zone::Linear {
+        name: "Side Buttons",
+        leds: 1,
+    },
+    Zone::Linear {
+        name: "Front Left",
+        leds: 1,
+    },
+];
 const M75_ZONES: [Zone; 2] = [
     Zone::Linear {
         name: "Logo",
@@ -286,7 +320,52 @@ const fn receiver(name: &'static str, product_id: u16, family: ControllerFamily)
     }
 }
 
-pub const DEVICES: [Device; 32] = [
+pub const DEVICES: [Device; 42] = [
+    keyboard("Corsair K60 RGB PRO SE", 0x1B8D, ControllerFamily::Software),
+    keyboard("Corsair K65 Mini", 0x1BAF, ControllerFamily::Hardware),
+    keyboard(
+        "Corsair K70 PRO MINI WIRELESS Black",
+        0x1BB6,
+        ControllerFamily::Hardware,
+    ),
+    keyboard(
+        "Corsair K70 PRO MINI WIRELESS White",
+        0x1BD3,
+        ControllerFamily::Hardware,
+    ),
+    keyboard(
+        "Corsair K70 PRO OPX White",
+        0x1BD4,
+        ControllerFamily::Hardware,
+    ),
+    mouse(
+        "Corsair Ironclaw Wireless SE (Wired)",
+        0x2B32,
+        ControllerFamily::Software,
+        &IRONCLAW_ZONES,
+    ),
+    mouse(
+        "Corsair M75 Wireless (Wired)",
+        0x1BF1,
+        ControllerFamily::Hardware,
+        &M75_WIRELESS_ZONES,
+    ),
+    mouse(
+        "Corsair Scimitar Elite RGB",
+        0x1BE3,
+        ControllerFamily::Hardware,
+        &SCIMITAR_ELITE_ZONES,
+    ),
+    receiver(
+        "Corsair Ironclaw Wireless SE",
+        SLIPSTREAM_IRONCLAW_SE_PID,
+        ControllerFamily::Software,
+    ),
+    receiver(
+        "Corsair M75 Wireless",
+        SLIPSTREAM_M75_PID,
+        ControllerFamily::Hardware,
+    ),
     Device {
         name: "Corsair K55 RGB PRO",
         product_id: K55_RGB_PRO_PID,

@@ -11,6 +11,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod k500;
+
+/// The Legion K500 uses a 104-key mask and its own feature report.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[(
+    HidDeviceMatch {
+        vendor_id: LENOVO_VID,
+        product_id: 0x60D5,
+        interface_number: Some(3),
+        usage_page: None,
+        usage: None,
+    },
+    "Lenovo Legion K500",
+)];
+
 use std::fmt;
 
 use openrustygb_domain::{ModeColorMode, Rgb8};
@@ -1152,11 +1167,7 @@ mod tests {
         let error = apply_legion_usb::<Closed>(&mut Closed, &leds, &[]).expect_err("mismatch");
         assert!(matches!(error, ApplyError::ColorCount(_)));
         assert!(legion_usb_direct_reports(&[], &[Rgb8::BLACK]).is_err());
-        assert!(
-            legion_usb_direct_reports(&[], &[])
-                .expect("empty")
-                .is_empty()
-        );
+        assert_eq!(legion_usb_direct_reports(&[], &[]).expect("empty"), []);
     }
 
     #[test]

@@ -562,7 +562,7 @@ mod tests {
             apply_strobe(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, &color[..0], 1, 1),
             Err(Error::ColorCount(0))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         apply_direct(
             &mut bus,

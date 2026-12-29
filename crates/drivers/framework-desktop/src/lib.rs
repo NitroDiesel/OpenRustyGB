@@ -101,7 +101,7 @@ impl CrosEcCommand {
         let mut data = [0; DATA_LEN];
         data[0] = start;
         data[1] = count;
-        for (slot, color) in data[2..].chunks_exact_mut(3).zip(colors) {
+        for (slot, color) in data[2..].as_chunks_mut::<3>().0.iter_mut().zip(colors) {
             slot.copy_from_slice(&[color.r, color.g, color.b]);
         }
         Self {
@@ -132,7 +132,7 @@ impl CrosEcCommand {
             self.insize,
             self.result,
         ];
-        for (slot, value) in bytes.chunks_exact_mut(4).zip(header) {
+        for (slot, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(header) {
             slot.copy_from_slice(&value.to_ne_bytes());
         }
         bytes[HEADER_LEN..].copy_from_slice(&self.data);
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn updates_split_at_64_and_stop_at_128() {
         let frame = |count| vec![Rgb8::new(9, 8, 7); count];
-        assert!(color_commands(&[]).is_empty());
+        assert_eq!(color_commands(&[]), []);
         assert_eq!(spans(&color_commands(&frame(64))), [(0, 64, 194)]);
         assert_eq!(
             spans(&color_commands(&frame(65))),

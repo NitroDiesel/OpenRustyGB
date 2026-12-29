@@ -606,18 +606,24 @@ fn build_script_link_checks_cover_static_archives() {
 #[test]
 fn unknown_library_imports_block_portable_packages() {
     let mut pe = binary::inspect(&fake_pe()).unwrap();
+    pe.imports.push("D3D11.DLL".into());
+    pe.delay_imports
+        .push("api-ms-win-core-winrt-error-l1-1-0.dll".into());
     pe.check_imports().unwrap();
+    pe.imports.push("api-ms-win-core-unknown.dll".into());
     pe.delay_imports.push("hidapi.dll".into());
-    assert!(
-        pe.check_imports()
-            .unwrap_err()
-            .to_string()
-            .contains("hidapi.dll")
-    );
+    let error = pe.check_imports().unwrap_err().to_string();
+    assert!(error.contains("api-ms-win-core-unknown.dll"));
+    assert!(error.contains("hidapi.dll"));
     let mut elf = binary::inspect(&fake_elf()).unwrap();
+    elf.imports
+        .extend(["libxcb.so.1", "libxkbcommon-x11.so.0", "libxkbcommon.so.0"].map(String::from));
     elf.check_imports().unwrap();
+    elf.imports.push("libxcb.so.2".into());
     elf.imports.push("libstdc++.so.6".into());
-    assert!(elf.check_imports().is_err());
+    let error = elf.check_imports().unwrap_err().to_string();
+    assert!(error.contains("libxcb.so.2"));
+    assert!(error.contains("libstdc++.so.6"));
 }
 
 #[test]

@@ -33,6 +33,15 @@ The Rust `cc` helper appears in the Linux build graph because
 `log` feature that compiles C helpers and any other dependency using `cc`.
 Cargo's lockfile also includes inactive dependencies for other platforms.
 
+The GPUI desktop selects the platform crates directly. On Windows, the Rust
+build script passes the common-controls manifest to the MSVC linker. The
+dependency audit checks its path and SHA-256. On Linux, the
+[platform manifest](../../vendor/gpui_platform_linux/README.md) selects Rust
+font matching and omits the Wayland logging shims. The Windows renderer
+compiles HLSL with the Windows SDK. The Mac renderer generates Metal shader
+layout declarations in the build directory and uses runtime shader compilation.
+No vendor device artwork is packaged.
+
 `cargo xtask portable` checks library directives from the Cargo build and
 the packaged executable's direct and delay-loaded imports. The `--exe`
 option and `verify-portable` only have the executable for these checks.
@@ -40,6 +49,14 @@ System libraries and toolchain runtimes such as Windows HID, VCRUNTIME,
 glibc and Apple frameworks remain necessary. A Rust application can call
 those APIs without shipping their implementations. These checks cannot
 identify every statically linked object or library opened at runtime.
+
+The [Windows import list](../../xtask/src/portable/windows-imports.txt)
+includes GPUI's Direct3D, DirectComposition, DirectWrite, Windows Runtime
+and desktop APIs. The destination list uses the Windows ICU forwarder for
+`u_strlen`. The [Linux import list](../../xtask/src/portable/linux-imports.txt)
+includes XCB, xkbcommon and xkbcommon-x11 for the desktop backends.
+The verifier checks exact library names and reports all unknown imports
+in one failure. The package does not include copies of these libraries.
 
 USB uses `nusb`. Windows and Linux use the [Rust HID backends](../../vendor/hidapi/OPENRUSTYGB.md).
 macOS uses the [Rust hidra fork](../../vendor/hidra/OPENRUSTYGB.md).

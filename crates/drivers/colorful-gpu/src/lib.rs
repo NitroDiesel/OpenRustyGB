@@ -45,7 +45,7 @@ const fn detector(name: &'static str, device: u16, subsystem_device: u16) -> Det
 }
 
 /// Native `REGISTER_I2C_PCI_DETECTOR` rows, in source order.
-pub const DETECTORS: [Detector; 37] = [
+pub const DETECTORS: [Detector; 43] = [
     detector("iGame GeForce RTX 3060 Advanced OC 12G L-V", 0x2504, 0x140A),
     detector("iGame GeForce RTX 3060 Ultra W OC 12G L-V", 0x2504, 0x150A),
     detector("iGame GeForce RTX 3060 Ultra W OC 12G L-V", 0x2503, 0x150A),
@@ -95,6 +95,12 @@ pub const DETECTORS: [Detector; 37] = [
     detector("iGame GeForce RTX 5070 Ultra W OC-V", 0x2F04, 0x1500),
     detector("iGame GeForce RTX 5070 Ultra W OC-V", 0x2F04, 0x1501),
     detector("iGame GeForce RTX 5070 Ti Ultra W OC", 0x2C05, 0x1500),
+    detector("Colorful GeForce RTX 4070 Ti SUPER NB EX", 0x2705, 0x2000),
+    detector("iGame GeForce RTX 3060 Ultra W OC 12G L-V", 0x2503, 0x1501),
+    detector("iGame GeForce RTX 4060 Ti Advanced OC 16G", 0x2803, 0x1400),
+    detector("iGame GeForce RTX 5060 Ultra W DUO OC", 0x2D05, 0x1531),
+    detector("iGame GeForce RTX 5070 Ti Ultra W OC", 0x2C05, 0x1501),
+    detector("iGame GeForce RTX 5080 Ultra W OC", 0x2C02, 0x1501),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -261,7 +267,7 @@ mod tests {
 
     #[test]
     fn detectors_follow_native_rows_and_reject_other_subsystem() {
-        assert_eq!(DETECTORS.len(), 37);
+        assert_eq!(DETECTORS.len(), 43);
         assert_eq!(DETECTORS[0].i2c_address, I2C_ADDRESS);
         let vulcan = match_detector(PciIds {
             vendor: NVIDIA_VENDOR,
@@ -323,7 +329,7 @@ mod tests {
         let mut bus = Bus::default();
         let error = apply_direct(&mut bus, I2C_ADDRESS, 0x1500, &[]).expect_err("count");
         assert!(matches!(error, Error::ColorCount(0)));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
         apply_direct(
             &mut bus,
             I2C_ADDRESS,

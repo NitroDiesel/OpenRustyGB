@@ -347,7 +347,7 @@ mod tests {
             apply_colors(&mut empty, &zones[..1]).unwrap_err(),
             Error::Prepare(PrepareError::ColorCount(1))
         ));
-        assert!(empty.calls.is_empty());
+        assert_eq!(empty.calls, []);
 
         let mut failed = Fake::new(vec![Err("nack")]);
         assert!(matches!(
@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(bus.calls[0].sign, SIGN);
         assert_eq!(bus.calls[0].command, COMMAND_LIGHTING);
         assert_eq!(bus.calls[0].command_type, TYPE_READ_COLORS);
-        assert!(bus.calls[0].data.is_empty());
+        assert_eq!(bus.calls[0].data, []);
         assert_eq!(bus.calls[1].command_type, TYPE_WRITE_COLORS);
         paint_colors(&mut query, &zones).unwrap();
         assert_eq!(bus.calls[1].data, query);
@@ -441,7 +441,7 @@ mod tests {
 
         let mut skipped = Fake::new(vec![]);
         assert!(!apply_mode(&mut skipped, 9).unwrap());
-        assert!(skipped.calls.is_empty());
+        assert_eq!(skipped.calls, []);
 
         let mut failed = Fake::new(vec![Err("nack")]);
         assert_eq!(apply_mode(&mut failed, MODE_DIRECT).unwrap_err(), "nack");

@@ -868,7 +868,7 @@ mod tests {
         assert!(motherboard_subvendor(0xFFFF));
         assert!(motherboard_subvendor(ASUS_SUBVENDOR));
         assert!(!motherboard_subvendor(0x1849));
-        assert_eq!(GPU_CARDS.len(), 171);
+        assert_eq!(GPU_CARDS.len(), 178);
         assert_eq!(GPU_CARDS[0].name, "ASUS ROG STRIX GeForce RTX 3050 Gaming");
         assert!(match_gpu(0x10DE, 0x2507, ASUS_SUBVENDOR, GPU_CARDS[0].subdevice).is_some());
         assert!(match_gpu(0x1002, 0x7550, ASUS_SUBVENDOR, GPU_CARDS[170].subdevice).is_some());

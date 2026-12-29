@@ -63,7 +63,7 @@ const fn det(
 }
 
 /// One entry per compiled `REGISTER_HID_DETECTOR_PU` line, in source order.
-pub const DETECTORS: [Detector; 107] = [
+pub const DETECTORS: [Detector; 111] = [
     det(
         "MSI Mystic Light MS_1720",
         MSI_USB_VID,
@@ -813,9 +813,13 @@ pub const DETECTORS: [Detector; 107] = [
         0xff00,
         0x01,
     ),
+    det("MSI Mystic Light MS_7E30", MSI_USB_VID, 0x7E30, 1, 0),
+    det("MSI Mystic Light MS_7E66", MSI_USB_VID, 0x7E66, 1, 0),
+    det("MSI Mystic Light MS_7E76", MSI_USB_VID, 0x7E76, 1, 0),
+    det("MSI Mystic Light MS_7E86", MSI_USB_VID, 0x7E86, 1, 0),
 ];
 
-const _: () = assert!(DETECTORS.len() == 107);
+const _: () = assert!(DETECTORS.len() == 111);
 
 #[must_use]
 pub fn matches(endpoint: &HidEndpointInfo) -> bool {

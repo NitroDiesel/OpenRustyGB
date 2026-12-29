@@ -291,13 +291,17 @@ pub const fn mobo_smbus(vendor: u16, device: u16) -> bool {
     false
 }
 
-/// The one `GPU` PCI row.
+/// Match all four PCI fields before considering an `ASRock` GPU.
 #[must_use]
 pub const fn match_gpu(vendor: u16, device: u16, subvendor: u16, subdevice: u16) -> bool {
-    vendor == AMD_VENDOR
-        && device == NAVI48
-        && subvendor == ASROCK_SUBVENDOR
-        && subdevice == STEEL_LEGEND_SUBDEVICE
+    subvendor == ASROCK_SUBVENDOR
+        && matches!(
+            (vendor, device, subdevice),
+            (AMD_VENDOR, NAVI48, STEEL_LEGEND_SUBDEVICE | 0x5414 | 0x5401)
+                | (AMD_VENDOR, 0x744C, 0x5308 | 0x5304 | 0x5305 | 0x5302)
+                | (AMD_VENDOR, 0x7590, 0x5407)
+                | (0x8086, 0xE20B, 0x6020)
+        )
 }
 
 /// Quick write result. Negative means the address is empty.
@@ -729,7 +733,7 @@ mod tests {
         assert_eq!(gpu_channel_name(GPU_FAN), "Fan");
         let (failed, _, none) = detect_gpu(0, Some(&enable), -1, Some(&counts));
         assert!(!failed);
-        assert!(none.is_empty());
+        assert_eq!(none, []);
     }
 
     #[test]

@@ -655,17 +655,17 @@ mod tests {
         let mut empty = FakeBus::idle();
         let error = apply_color(&mut empty, 0x47, &[]).unwrap_err();
         assert!(matches!(error, Error::Prepare(PrepareError::ColorCount(0))));
-        assert!(empty.ops.is_empty());
+        assert_eq!(empty.ops, []);
         let error = apply_color(&mut empty, 0x47, &[color, color]).unwrap_err();
         assert!(matches!(error, Error::Prepare(PrepareError::ColorCount(2))));
-        assert!(empty.ops.is_empty());
+        assert_eq!(empty.ops, []);
     }
 
     const SPEED_SENT: u8 = 0x05;
 
     #[test]
     fn matcher_is_first_row_and_rejects_other_cards() {
-        assert_eq!(DETECTORS.len(), 85);
+        assert_eq!(DETECTORS.len(), 88);
         assert!(DETECTORS.iter().all(|row| row.vendor == 0x10DE));
         assert!(DETECTORS.iter().all(|row| row.subsystem_vendor == 0x1458));
         assert_eq!(
@@ -708,8 +708,11 @@ mod tests {
             1
         );
 
-        let last = DETECTORS.last().unwrap();
-        assert_eq!(last.name, "Gigabyte GeForce RTX 4070 Ti SUPER EAGLE OC");
+        let last = DETECTORS
+            .iter()
+            .find(|d| d.name == "Gigabyte GeForce RTX 4070 Ti SUPER EAGLE OC")
+            .unwrap();
+        assert_eq!(last.device, 0x2705);
         assert_eq!(last.address, 0x71);
         assert_eq!(
             match_detector(PciIds::from_detector(*last))

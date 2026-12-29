@@ -1634,7 +1634,7 @@ mod tests {
             None,
         );
         assert!(short.complete);
-        assert!(writes(&short.steps, REG_LED_RED).is_empty());
+        assert_eq!(writes(&short.steps, REG_LED_RED), []);
         assert_eq!(
             writes(&short.steps, REG_BRIGHTNESS),
             vec![BRIGHTNESS_DEFAULT]
@@ -1755,7 +1755,7 @@ mod tests {
             &slither,
             None,
         );
-        assert!(writes(&wide.steps, REG_DIRECTION).is_empty());
+        assert_eq!(writes(&wide.steps, REG_DIRECTION), []);
         assert_eq!(writes(&wide.steps, REG_NUM_SLOTS), vec![4; 9]);
 
         let spectrum = Update {
@@ -1768,7 +1768,7 @@ mod tests {
             colors: Vec::new(),
         };
         let same_wire = update_device(&seeded(BASE_DDR4, vec![0], 0x01), &spectrum, None);
-        assert!(writes(&same_wire.steps, REG_INDEX).is_empty());
+        assert_eq!(writes(&same_wire.steps, REG_INDEX), []);
         assert_eq!(writes(&same_wire.steps, REG_DELAY), vec![4]);
         assert_eq!(writes(&same_wire.steps, REG_SPEED), vec![9]);
 
@@ -1787,7 +1787,7 @@ mod tests {
         );
         assert!(!failed.complete);
         assert_eq!(writes(&failed.steps, REG_APPLY), vec![BEGIN_TRANSFER; 5]);
-        assert!(writes(&failed.steps, REG_DIRECTION).is_empty());
+        assert_eq!(writes(&failed.steps, REG_DIRECTION), []);
         assert_eq!(
             failed
                 .steps
@@ -1803,7 +1803,7 @@ mod tests {
 
         let empty = update_device(&Device::new(BASE_DDR4, Vec::new()), &spectrum, None);
         assert!(!empty.complete);
-        assert!(empty.steps.is_empty());
+        assert_eq!(empty.steps, []);
         let _channels = LedChannel {
             register: 0,
             values: Vec::new(),

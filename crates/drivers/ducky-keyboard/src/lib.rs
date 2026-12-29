@@ -1,5 +1,17 @@
 #![forbid(unsafe_code)]
 
+pub mod one_series;
+
+/// One Series uses a 120-LED layout and a different color buffer.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(HidDeviceMatch, &str)] = &[(
+    HidDeviceMatch {
+        usage_page: Some(0xFF00),
+        ..matcher(0x0245)
+    },
+    "Ducky One Series RGB",
+)];
+
 use std::fmt;
 use std::thread;
 use std::time::Duration;

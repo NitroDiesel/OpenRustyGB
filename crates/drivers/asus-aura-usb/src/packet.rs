@@ -420,10 +420,10 @@ pub fn monitor_led(product: u16, led: u8, color: Rgb8) -> [[u8; 8]; 3] {
     reports
 }
 
-/// Begin reports for the PG32UQ and XG32VC. Other monitors send nothing here.
+/// Begin reports for the PG32UQ, XG32VC and XG32VQ. Other monitors send nothing here.
 #[must_use]
 pub fn monitor_begin(product: u16) -> Option<[[u8; 8]; 2]> {
-    if product != 0x19B9 && product != 0x1968 {
+    if !matches!(product, 0x19B9 | 0x1968 | 0x186E) {
         return None;
     }
     let mut reports = [[0u8; 8]; 2];
@@ -696,7 +696,7 @@ mod tests {
         assert_eq!(frames[0][3], 15);
         assert_eq!(&frames[0][5..9], &[0x0A, 1, 2, 3]);
         assert_eq!(frames[0][9], 0xFF);
-        assert!(keyboard_frames(&[]).is_empty());
+        assert_eq!(keyboard_frames(&[]).len(), 0);
         let tuf = tuf_leds(false, &[(7, rgb(9, 8, 7))]);
         assert_eq!(tuf[0][5], 0);
         assert_eq!(&tuf[0][6..9], &[9, 8, 7]);
@@ -733,6 +733,7 @@ mod tests {
         assert_eq!(xg[2][5], 2);
         assert!(monitor_begin(0x1919).is_none());
         let begin = monitor_begin(0x19B9).unwrap();
+        assert_eq!(monitor_begin(0x186E), monitor_begin(0x1968));
         assert_eq!(begin[0][4], 0x20);
         assert_eq!(begin[1][4], 0x30);
         let mut sink = Sink {

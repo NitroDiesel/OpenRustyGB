@@ -31,13 +31,15 @@ const fn model(name: &'static str, product_id: u16) -> AresonModel {
     }
 }
 
-pub const MODELS: [AresonModel; 6] = [
+pub const MODELS: [AresonModel; 8] = [
     model("ZET GAMING Edge Air Pro (Wireless)", 0xFA3F),
     model("ZET GAMING Edge Air Pro", 0xFA40),
     model("ZET GAMING Edge Air Elit (Wireless)", 0xFA48),
     model("ZET GAMING Edge Air Elit", 0xFA49),
     model("Redragon M914 NIX (Wireless)", 0xFA7C),
     model("Redragon M914 NIX", 0xFA7B),
+    model("Redragon M901P-KS", 0xFA08),
+    model("Redragon M901P-KS (Wireless)", 0xFA07),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

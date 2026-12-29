@@ -12,11 +12,62 @@ use openrustygb_driver_api::{
 pub const FEATURE_REPORT_LEN: usize = 525;
 pub const SUPPORTED_MANUFACTURER: &str = "Micro-Star International Co., Ltd.";
 pub const SUPPORTED_PRODUCT: &str = "Raider A18 HX A9WJG";
+pub const GE68_PRODUCT: &str = "Raider GE68HX 13VF";
+
+/// The GE68 has the same keyboard LED IDs and a distinct lightbar protocol.
+/// Keep this identification separate from the A18 command path.
+#[must_use]
+pub fn identify_ge68(ep: &HidEndpointInfo, system: &SystemIdentity) -> Option<MsiLaptopDevice> {
+    if system.manufacturer != SUPPORTED_MANUFACTURER
+        || system.product_name != GE68_PRODUCT
+        || ep.vendor_id != 0x1038
+        || ep.interface_number != 0
+    {
+        return None;
+    }
+    match ep.product_id {
+        0x113A => Some(MsiLaptopDevice::Keyboard),
+        0x114B => Some(MsiLaptopDevice::Lightbar),
+        _ => None,
+    }
+}
+
+/// GE68 uses 53 locations (logo followed by 52 lightbar LEDs). Send the
+/// output latch only after both feature reports have succeeded.
+#[derive(Debug)]
+pub struct Ge68Lightbar {
+    pub features: [OutputReport<FEATURE_REPORT_LEN>; 2],
+    pub latch: OutputReport<65>,
+}
+
+#[must_use]
+pub fn ge68_lightbar(colors: &[Rgb8; 53]) -> Ge68Lightbar {
+    let mut leds = (0_u8..).zip(colors);
+    let features = std::array::from_fn(|_| {
+        let mut packet = [0; FEATURE_REPORT_LEN];
+        packet[1] = 0x0E;
+        for (i, (id, rgb)) in leds.by_ref().take(30).enumerate() {
+            packet[3] += 1;
+            let p = 5 + i * 12;
+            packet[p..p + 3].copy_from_slice(&[rgb.r, rgb.g, rgb.b]);
+            packet[p + 9] = 1;
+            packet[p + 11] = id;
+        }
+        OutputReport::from_array(packet)
+    });
+    let mut latch = [0; 65];
+    latch[1] = 0x0D;
+    latch[3] = 2;
+    Ge68Lightbar {
+        features,
+        latch: OutputReport::from_array(latch),
+    }
+}
 
 pub const KEYBOARD_MATCH: HidDeviceMatch = HidDeviceMatch {
     vendor_id: 0x1038,
     product_id: 0x1122,
-    interface_number: None,
+    interface_number: Some(0),
     usage_page: None,
     usage: None,
 };
@@ -38,7 +89,11 @@ pub struct SystemIdentity {
 impl SystemIdentity {
     #[must_use]
     pub fn is_supported(&self) -> bool {
-        self.manufacturer == SUPPORTED_MANUFACTURER && self.product_name == SUPPORTED_PRODUCT
+        self.manufacturer == SUPPORTED_MANUFACTURER
+            && matches!(
+                self.product_name.as_str(),
+                SUPPORTED_PRODUCT | "Raider A18 HX A7VHG" | "Raider 18 HX AI A2XWIG"
+            )
     }
 }
 
@@ -700,7 +755,7 @@ impl fmt::Display for InvalidColorCount {
 impl std::error::Error for InvalidColorCount {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DirectColorReport(OutputReport<FEATURE_REPORT_LEN>);
+pub struct DirectColorReport(Vec<OutputReport<FEATURE_REPORT_LEN>>);
 
 impl DirectColorReport {
     /// Builds the native KLC or ALC feature report.
@@ -715,25 +770,28 @@ impl DirectColorReport {
             });
         }
 
-        let mut report = [0; FEATURE_REPORT_LEN];
-        report[1] = 0x0C;
-        report[3] = device.packet_id();
-        for offset in (5..FEATURE_REPORT_LEN).step_by(4) {
-            report[offset] = 0xFF;
+        let mut reports = Vec::with_capacity(colors.len().div_ceil(64));
+        for (definitions, chunk) in device.leds().chunks(64).zip(colors.chunks(64)) {
+            let mut report = [0; FEATURE_REPORT_LEN];
+            report[1] = 0x0C;
+            report[3] = device.packet_id();
+            for offset in (5..FEATURE_REPORT_LEN).step_by(4) {
+                report[offset] = 0xFF;
+            }
+            for ((definition, color), slot) in definitions
+                .iter()
+                .zip(chunk)
+                .zip(report[5..].as_chunks_mut::<4>().0)
+            {
+                slot.copy_from_slice(&[definition.id, color.r, color.g, color.b]);
+            }
+            reports.push(OutputReport::from_array(report));
         }
-        for ((definition, color), slot) in device
-            .leds()
-            .iter()
-            .zip(colors)
-            .zip(report[5..].chunks_exact_mut(4))
-        {
-            slot.copy_from_slice(&[definition.id, color.r, color.g, color.b]);
-        }
-        Ok(Self(OutputReport::from_array(report)))
+        Ok(Self(reports))
     }
 
     #[must_use]
-    pub const fn report(&self) -> &OutputReport<FEATURE_REPORT_LEN> {
+    pub fn reports(&self) -> &[OutputReport<FEATURE_REPORT_LEN>] {
         &self.0
     }
 
@@ -745,7 +803,10 @@ impl DirectColorReport {
         &self,
         transport: &mut T,
     ) -> Result<(), T::Error> {
-        send_feature(transport, &self.0)
+        for packet in &self.0 {
+            send_feature(transport, packet)?;
+        }
+        Ok(())
     }
 }
 
@@ -839,7 +900,7 @@ mod tests {
     fn matcher_preserves_dmi_and_interface_constraints() {
         let system = supported_system();
         assert_eq!(
-            match_device(&endpoint(0x1122, 7), &system),
+            match_device(&endpoint(0x1122, 0), &system),
             Some(MsiLaptopDevice::Keyboard)
         );
         assert_eq!(
@@ -847,9 +908,10 @@ mod tests {
             Some(MsiLaptopDevice::Lightbar)
         );
         assert_eq!(match_device(&endpoint(0x1161, 1), &system), None);
+        assert_eq!(match_device(&endpoint(0x1122, 7), &system), None);
         assert_eq!(
             match_device(
-                &endpoint(0x1122, 7),
+                &endpoint(0x1122, 0),
                 &SystemIdentity {
                     manufacturer: "Other".into(),
                     product_name: SUPPORTED_PRODUCT.into()
@@ -860,15 +922,40 @@ mod tests {
     }
 
     #[test]
+    fn ge68_requires_matching_chassis_and_preserves_lightbar_ids() {
+        let mut system = supported_system();
+        let ep = endpoint(0x114B, 0);
+        assert_eq!(identify_ge68(&ep, &system), None);
+        system.product_name = GE68_PRODUCT.into();
+        assert_eq!(match_device(&ep, &system), None);
+        assert_eq!(identify_ge68(&ep, &system), Some(MsiLaptopDevice::Lightbar));
+        assert_eq!(identify_ge68(&endpoint(0x113A, 1), &system), None);
+        let plan = ge68_lightbar(&[Rgb8::new(1, 2, 3); 53]);
+        assert_eq!(&plan.features[0].as_bytes()[..5], &[0, 14, 0, 30, 0]);
+        let second = plan.features[1].as_bytes();
+        assert_eq!(&second[..8], &[0, 14, 0, 23, 0, 1, 2, 3]);
+        assert_eq!(&second[14..17], &[1, 0, 30]);
+        assert_eq!(second[280], 52);
+        assert_eq!(&plan.latch.as_bytes()[..5], &[0, 13, 0, 2, 0]);
+    }
+
+    #[test]
     fn keyboard_packet_keeps_native_ids_rgb_order_and_ignored_slots() {
         let mut colors = [Rgb8::BLACK; 102];
         colors[0] = Rgb8::new(1, 2, 3);
         colors[101] = Rgb8::new(4, 5, 6);
         let report = DirectColorReport::new(MsiLaptopDevice::Keyboard, &colors).unwrap();
-        let bytes = report.report().as_bytes();
+        let bytes = report.reports()[0].as_bytes();
         assert_eq!(&bytes[..5], &[0, 0x0C, 0, 0x66, 0]);
         assert_eq!(&bytes[5..9], &[0x04, 1, 2, 3]);
-        assert_eq!(&bytes[409..413], &[0xE6, 4, 5, 6]);
+        assert_eq!(report.reports().len(), 2);
+        assert_eq!(bytes[261], 0xFF);
+        let tail = report.reports()[1].as_bytes();
+        assert_eq!(&tail[153..157], &[0xE6, 4, 5, 6]);
+        assert_eq!(tail[157], 0xFF);
+        let mut transport = RecordingTransport::default();
+        report.apply(&mut transport).unwrap();
+        assert_eq!(transport.0.len(), 2);
         assert_eq!(bytes[413], 0xFF);
         assert_eq!(bytes[521], 0xFF);
         assert_eq!(&bytes[522..], &[0, 0, 0]);
@@ -883,7 +970,7 @@ mod tests {
             Rgb8::new(10, 11, 12),
         ];
         let report = DirectColorReport::new(MsiLaptopDevice::Lightbar, &colors).unwrap();
-        let bytes = report.report().as_bytes();
+        let bytes = report.reports()[0].as_bytes();
         assert_eq!(bytes[3], 0x06);
         assert_eq!(
             &bytes[5..21],
@@ -915,6 +1002,6 @@ mod tests {
         let report = DirectColorReport::new(MsiLaptopDevice::Lightbar, &[Rgb8::BLACK; 4]).unwrap();
         let mut transport = RecordingTransport::default();
         report.apply(&mut transport).unwrap();
-        assert_eq!(transport.0, [*report.report().as_bytes()]);
+        assert_eq!(transport.0, [*report.reports()[0].as_bytes()]);
     }
 }

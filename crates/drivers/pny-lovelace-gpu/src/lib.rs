@@ -58,7 +58,7 @@ const fn detector(name: &'static str, device: u16, subsystem_device: u16) -> Det
 }
 
 /// Native `REGISTER_I2C_PCI_DETECTOR` rows, in source order.
-pub const DETECTORS: [Detector; 12] = [
+pub const DETECTORS: [Detector; 13] = [
     detector("PNY GeForce RTX 4070 Ti XLR8 VERTO Epic-X", 0x2782, 0x13D4),
     detector("PNY GeForce RTX 4070 Ti XLR8 VERTO REV1", 0x2782, 0x13B1),
     detector("PNY GeForce RTX 4070 Ti XLR8 VERTO REV2", 0x2782, 0x13D5),
@@ -75,6 +75,7 @@ pub const DETECTORS: [Detector; 12] = [
     detector("PNY GeForce RTX 4090 XLR8 VERTO", 0x2684, 0x13AE),
     detector("PNY GeForce RTX 4090 XLR8 Verto Epic-X", 0x2684, 0x13D8),
     detector("PNY GeForce RTX 4090 XLR8 Verto Epic-X OC", 0x2684, 0x13D9),
+    detector("PNY GeForce RTX 4080 XLR8 VERTO Epic-X RGB", 0x2704, 0x13AF),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -358,7 +359,7 @@ mod tests {
 
     #[test]
     fn detectors_match_native_rows() {
-        assert_eq!(DETECTORS.len(), 12);
+        assert_eq!(DETECTORS.len(), 13);
         assert!(DETECTORS.iter().all(|row| row.i2c_address == I2C_ADDRESS));
         let epic = match_detector(PciIds {
             vendor: NVIDIA_VENDOR,
@@ -424,7 +425,7 @@ mod tests {
             apply_direct_led(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, 3, colors[0]),
             Err(Error::Led(3))
         ));
-        assert!(bus.writes.is_empty());
+        assert_eq!(bus.writes, []);
 
         apply_direct(&mut bus, GPU_I2C_PORT, I2C_ADDRESS, &colors).expect("direct");
         assert_eq!(bus.writes.len(), 3);

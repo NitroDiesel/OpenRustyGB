@@ -1,19 +1,15 @@
-//! egui/eframe window.
-//!
-//! `run_desktop` is the desktop entry. Tests drive `paint_shell` and the window
-//! layout through an `egui` context and do not open a window.
-
+//! GPUI desktop entry points and sanitized reports.
+use crate::desktop::{WindowMode, open_window, run_window};
+use std::io;
 use std::path::PathBuf;
 
-use eframe::egui;
 use openrustygb_domain::Lighting;
 
 use crate::plugins::{PluginRecord, Scan};
 use crate::profiles::ProfileStore;
 use crate::text::clean_text;
-use crate::view::{ShellView, apply_style};
 
-/// Window title passed to `eframe`.
+/// Window title passed to GPUI.
 pub const WINDOW_TITLE: &str = "OpenRustyGB";
 
 /// Result of one read-only device enumeration.
@@ -128,37 +124,12 @@ pub fn shell_lines(model: &ShellModel) -> Vec<String> {
     lines
 }
 
-/// Draw the plain-text report into an `egui` UI.
-pub fn paint_shell(ui: &mut egui::Ui, model: &ShellModel) {
-    for line in shell_lines(model) {
-        ui.label(line);
-    }
-}
-
-struct ShellApp {
-    view: ShellView,
-    smoke_test: bool,
-}
-
-impl eframe::App for ShellApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.view.show(ctx);
-        if self.smoke_test {
-            if ctx.cumulative_frame_nr() >= 2 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else {
-                ctx.request_repaint();
-            }
-        }
-    }
-}
-
-/// Open the native `eframe` window with a fixed device list.
+/// Open the native GPUI window with a fixed device list.
 ///
 /// # Errors
 ///
-/// Returns the `eframe` error when the window cannot be created.
-pub fn run_shell(model: ShellModel) -> Result<(), eframe::Error> {
+/// Returns the GPUI error when the window cannot be created.
+pub fn run_shell(model: ShellModel) -> Result<(), io::Error> {
     run_shell_with_plugins(model, None)
 }
 
@@ -166,15 +137,15 @@ pub fn run_shell(model: ShellModel) -> Result<(), eframe::Error> {
 ///
 /// # Errors
 ///
-/// Returns the `eframe` error when the window cannot be created.
+/// Returns the GPUI error when the window cannot be created.
 pub fn run_shell_with_plugins(
     model: ShellModel,
     directory: Option<PathBuf>,
-) -> Result<(), eframe::Error> {
+) -> Result<(), io::Error> {
     open_window(model, directory, None, None, None)
 }
 
-/// Open the native `eframe` window and scan a plugin folder in the background.
+/// Open the native GPUI window and scan a plugin folder in the background.
 ///
 /// With a folder, the window opens on the Plugins tab and shows the folder and the
 /// scan result, including a failure. A slow folder does not delay the window.
@@ -186,14 +157,14 @@ pub fn run_shell_with_plugins(
 ///
 /// # Errors
 ///
-/// Returns the `eframe` error when the window cannot be created. A folder that
+/// Returns the GPUI error when the window cannot be created. A folder that
 /// cannot be scanned is shown in the window and is not returned here.
 pub fn run_live_shell(
     model: ShellModel,
     directory: Option<PathBuf>,
     source: DeviceSource,
     preview: Option<WheelPreview>,
-) -> Result<(), eframe::Error> {
+) -> Result<(), io::Error> {
     open_window(model, directory, Some(source), preview, None)
 }
 
@@ -205,7 +176,7 @@ pub fn run_live_shell(
 ///
 /// # Errors
 ///
-/// Returns the `eframe` error when the window cannot be created. Folder and profile
+/// Returns the GPUI error when the window cannot be created. Folder and profile
 /// errors are shown in the window and are not returned here.
 pub fn run_desktop(
     model: ShellModel,
@@ -213,31 +184,16 @@ pub fn run_desktop(
     source: DeviceSource,
     preview: Option<WheelPreview>,
     profiles: ProfileStore,
-) -> Result<(), eframe::Error> {
+) -> Result<(), io::Error> {
     open_window(model, directory, Some(source), preview, Some(profiles))
 }
-
-fn open_window(
-    model: ShellModel,
-    directory: Option<PathBuf>,
-    source: Option<DeviceSource>,
-    preview: Option<WheelPreview>,
-    profiles: Option<ProfileStore>,
-) -> Result<(), eframe::Error> {
-    run_window(
-        ShellView::new(model, source, preview, profiles),
-        directory,
-        false,
-    )
-}
-
 /// Launch the native renderer, paint the offline editor and close automatically.
 /// There are no device, plugin or filesystem callbacks in this mode.
 ///
 /// # Errors
 ///
 /// Returns the native window or renderer error if startup fails.
-pub fn check_desktop() -> Result<(), eframe::Error> {
+pub fn check_desktop() -> Result<(), io::Error> {
     let model = ShellModel {
         devices: Vec::new(),
         inventory_failed: false,
@@ -250,66 +206,50 @@ pub fn check_desktop() -> Result<(), eframe::Error> {
         load: |_| Err("Offline check".into()),
         save: |_, _| Err("Offline check".into()),
     };
-    run_window(ShellView::new(model, None, None, Some(offline)), None, true)
+    run_window(
+        model,
+        None,
+        None,
+        None,
+        Some(offline),
+        WindowMode::SmokeTest,
+    )
 }
 
-// winit expects these dynamically loaded libraries to be present. Use its
-// fallible loaders first so missing desktop packages don't panic on startup.
-#[cfg(target_os = "linux")]
-fn check_keyboard_libraries() -> Result<(), eframe::Error> {
-    let missing = |message: &'static str| eframe::Error::AppCreation(message.into());
-    if xkbcommon_dl::xkbcommon_option().is_none()
-        || xkbcommon_dl::xkbcommon_compose_option().is_none()
-    {
-        return Err(missing(
-            "Install the libxkbcommon runtime (Debian/Ubuntu: libxkbcommon0).",
+/// Show a simulated Haste 2 without any enumeration or wheel callbacks.
+/// Supply a temporary profile store for the lifetime of this preview.
+///
+/// # Errors
+///
+/// Returns an error for invalid lighting or if the window cannot open.
+pub fn run_offline_preview(initial: Lighting, profiles: ProfileStore) -> io::Result<()> {
+    if !initial.is_valid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid preview lighting",
         ));
     }
-    let wayland = std::env::var("WAYLAND_DISPLAY")
-        .or_else(|_| std::env::var("WAYLAND_SOCKET"))
-        .is_ok_and(|v| !v.is_empty());
-    if !wayland
-        && std::env::var("DISPLAY").is_ok_and(|v| !v.is_empty())
-        && xkbcommon_dl::x11::xkbcommon_x11_option().is_none()
-    {
-        return Err(missing(
-            "X11 needs libxkbcommon-x11 (Debian/Ubuntu: libxkbcommon-x11-0).",
-        ));
-    }
-    Ok(())
-}
-
-fn run_window(
-    mut view: ShellView,
-    directory: Option<PathBuf>,
-    smoke_test: bool,
-) -> Result<(), eframe::Error> {
-    #[cfg(target_os = "linux")]
-    check_keyboard_libraries()?;
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1060.0, 670.0])
-            .with_min_inner_size([420.0, 320.0]),
-        ..eframe::NativeOptions::default()
+    let model = ShellModel {
+        devices: vec!["HyperX Pulsefire Haste 2 (simulated)".into()],
+        inventory_failed: false,
+        wheel_available: true,
+        plugins: Vec::new(),
+        refused: Vec::new(),
     };
-    eframe::run_native(
-        WINDOW_TITLE,
-        options,
-        Box::new(move |creation| {
-            apply_style(&creation.egui_ctx);
-            if let Some(directory) = directory {
-                view.open_plugin_folder(directory, &creation.egui_ctx);
-            }
-            Ok(Box::new(ShellApp { view, smoke_test }))
-        }),
+    run_window(
+        model,
+        None,
+        None,
+        None,
+        Some(profiles),
+        WindowMode::OfflinePreview(initial),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{self, CentralPanel, RawInput, Rect, Vec2};
 
-    use super::{ShellModel, WINDOW_TITLE, paint_shell, shell_lines};
+    use super::{ShellModel, WINDOW_TITLE, shell_lines};
     use crate::plugins::{PluginError, PluginRecord, Scan};
 
     fn demo_model() -> ShellModel {
@@ -317,6 +257,7 @@ mod tests {
             vec!["Demo Keyboard".to_string()],
             Scan {
                 loaded: vec![PluginRecord {
+                    effect: None,
                     name: "Demo".to_string(),
                     version: "1.0".to_string(),
                     description: "Rust plugin".to_string(),
@@ -328,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_lines_and_egui_paint_include_the_no_qt_notice() {
+    fn shell_lines_include_the_no_qt_notice() {
         let model = demo_model();
         let lines = shell_lines(&model);
         assert!(
@@ -339,19 +280,6 @@ mod tests {
         assert!(lines.iter().any(|line| line.contains("Demo Keyboard")));
         assert!(lines.iter().any(|line| line.contains("Refused demo.so")));
         assert_eq!(lines[0], WINDOW_TITLE);
-
-        let ctx = egui::Context::default();
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                Vec2::new(800.0, 600.0),
-            )),
-            ..RawInput::default()
-        };
-        let output = ctx.run(input, |ctx| {
-            CentralPanel::default().show(ctx, |ui| paint_shell(ui, &model));
-        });
-        assert!(!output.shapes.is_empty());
     }
 
     #[test]

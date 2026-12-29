@@ -2,6 +2,7 @@
 //! includes targets we don't build, and doesn't say which features are active.
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -29,6 +30,35 @@ struct Package {
 #[derive(Deserialize)]
 struct Target {
     kind: Vec<String>,
+    #[serde(default)]
+    src_path: std::path::PathBuf,
+}
+
+// The application uses a Rust build script for the Windows common-controls
+// manifest. Only the reviewed linker directives are allowed, at this exact path.
+fn manifest_script(package: &Package) -> bool {
+    if package.source.is_some() || package.links.is_some() || package.name != "openrustygb" {
+        return false;
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask is a workspace member")
+        .join("crates/openrustygb-app/build.rs");
+    let mut scripts = package
+        .targets
+        .iter()
+        .filter(|t| t.kind.iter().any(|k| k == "custom-build"));
+    if scripts.next().is_none_or(|t| t.src_path != path) || scripts.next().is_some() {
+        return false;
+    }
+    std::fs::read(path).is_ok_and(|bytes| {
+        Sha256::digest(bytes).as_slice()
+            == [
+                0x3f, 0x6c, 0xb6, 0x18, 0x77, 0x81, 0xf8, 0x59, 0x62, 0xfa, 0x20, 0xba, 0x67, 0xd4,
+                0xfa, 0x29, 0x44, 0xa6, 0x05, 0x07, 0x40, 0xfe, 0x33, 0x78, 0xad, 0x8a, 0xf4, 0x47,
+                0xfd, 0x71, 0x92, 0x6a,
+            ]
+    })
 }
 
 #[derive(Deserialize)]
@@ -100,7 +130,9 @@ fn check(graph: &Graph) -> Result<usize, String> {
                 .iter()
                 .any(|t| t.kind.iter().any(|k| k == "custom-build"))
         {
-            if package.source.as_deref() != Some(REGISTRY) || !REVIEWED.lines().any(|s| s == label)
+            if !manifest_script(package)
+                && (package.source.as_deref() != Some(REGISTRY)
+                    || !REVIEWED.lines().any(|s| s == label))
             {
                 return Err(format!(
                     "{label} has an unreviewed build script or native link declaration"

@@ -90,8 +90,8 @@ fn padded(prefix: &[u8]) -> [u8; REPORT_LEN] {
 
 #[test]
 fn detectors_match_native_rows_and_reject_mm531() {
-    assert_eq!(DETECTOR_COUNT, 36);
-    assert_eq!(DETECTORS.len(), 36);
+    assert_eq!(DETECTOR_COUNT, 37);
+    assert_eq!(DETECTORS.len(), 37);
     for (index, detector) in DETECTORS.iter().enumerate() {
         let interface = detector.matcher.interface_number.unwrap_or(9);
         let usage_page = detector.matcher.usage_page.unwrap_or(0);

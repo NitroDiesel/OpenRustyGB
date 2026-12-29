@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(a.zone_names, ["MSI Zone"]);
         let b = description(MsiKeyboardModel::Ms1565);
         assert_eq!(b.modes.len(), 25);
-        assert!(b.zone_names.is_empty());
+        assert_eq!(b.zone_names.len(), 0);
         assert_eq!(
             &b.modes[..5]
                 .iter()

@@ -756,12 +756,15 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, Kind::G213);
         let wrong_interface = endpoint(LOGITECH_VID, 0xC336, 0, 0xFF43, 0x0602);
-        assert!(active_detectors(&wrong_interface).is_empty());
+        assert_eq!(active_detectors(&wrong_interface).len(), 0);
         let generic = endpoint(LOGITECH_VID, 0x0001, 0, 0xFF43, 0x0009);
         assert_eq!(active_detectors(&generic)[0].kind, Kind::Hidpp);
         let foreign = endpoint(0x1234, 0x0001, 0, 0xFF00, 0x0002);
         assert_eq!(active_detectors(&foreign)[0].kind, Kind::Hidpp);
-        assert!(active_detectors(&endpoint(0x1234, 0x0001, 0, 0x0001, 0)).is_empty());
+        assert_eq!(
+            active_detectors(&endpoint(0x1234, 0x0001, 0, 0x0001, 0)).len(),
+            0
+        );
     }
 
     #[test]
@@ -779,6 +782,9 @@ mod tests {
             active_detectors(&endpoint(0x0738, 0x2221, 2, 0xFF00, 3))[0].usage,
             Some(3)
         );
-        assert!(active_detectors(&endpoint(0x0738, 0x2221, 2, 0xFF00, 2)).is_empty());
+        assert_eq!(
+            active_detectors(&endpoint(0x0738, 0x2221, 2, 0xFF00, 2)).len(),
+            0
+        );
     }
 }

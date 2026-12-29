@@ -706,7 +706,7 @@ mod tests {
         at(v1_mode_writes(3)[1], 0x06, 0x02);
         at(v1_mode_writes(4)[0], REG_V1_MODE_1, 0x84);
         at(v1_mode_writes(4)[1], 0x06, 0x40);
-        assert!(v1_mode_writes(0).is_empty());
+        assert_eq!(v1_mode_writes(0), []);
 
         let color = Rgb8::new(0x11, 0x22, 0x33);
         let colors = color_writes(&[color]);
@@ -716,7 +716,7 @@ mod tests {
         let repeated = color_writes(&[color, Rgb8::new(1, 2, 3)]);
         assert_eq!(repeated.len(), 6);
         at(repeated[3], REG_RED, 1);
-        assert!(color_writes(&[]).is_empty());
+        assert_eq!(color_writes(&[]), []);
         let command = v1_command(3, &[color]).unwrap();
         assert_eq!(command.len(), 5);
         at(command[0], REG_V1_MODE_1, 0x84);

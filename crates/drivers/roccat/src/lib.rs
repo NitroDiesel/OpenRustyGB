@@ -5,6 +5,33 @@
 
 #![forbid(unsafe_code)]
 
+pub mod direct;
+
+/// The four-LED XTD and 69-key Mini need their own LED maps.
+/// Keep these endpoints out of the standard family writer.
+pub const DEDICATED_LIGHTING: &[(openrustygb_driver_api::HidDeviceMatch, &str)] = &[
+    (
+        openrustygb_driver_api::HidDeviceMatch {
+            vendor_id: ROCCAT_VID,
+            product_id: 0x2E22,
+            interface_number: Some(0),
+            usage_page: Some(0x000B),
+            usage: Some(0),
+        },
+        "Roccat Kone XTD",
+    ),
+    (
+        openrustygb_driver_api::HidDeviceMatch {
+            vendor_id: ROCCAT_VID,
+            product_id: 0x2F09,
+            interface_number: Some(1),
+            usage_page: Some(0xFF01),
+            usage: None,
+        },
+        "Roccat Vulcan II Mini",
+    ),
+];
+
 use std::fmt;
 
 use openrustygb_domain::Rgb8;
@@ -338,6 +365,15 @@ pub const DETECTORS: &[Detector] = &[
         Kind::KoneXp,
     ),
     row(
+        "Roccat Kova White",
+        ROCCAT_VID,
+        0x2CEF,
+        0,
+        0x000B,
+        Some(0),
+        Kind::Kova,
+    ),
+    row(
         "Roccat Kova",
         ROCCAT_VID,
         0x2CEE,
@@ -391,12 +427,14 @@ pub fn match_detector(endpoint: &HidEndpointInfo) -> Option<&'static Detector> {
 #[must_use]
 pub fn vulcan_link(product: u16) -> VulcanLink {
     match product {
-        0x30F7 | 0x311A | 0x314C | 0x3124 | 0x69A0 | 0x2F4E | 0x2EE2 | 0x501B => VulcanLink {
-            led_interface: 3,
-            led_page: 0xFF00,
-            ctrl_interface: 1,
-            ctrl_page: 0xFF01,
-        },
+        0x2F09 | 0x30F7 | 0x311A | 0x314C | 0x3124 | 0x69A0 | 0x2F4E | 0x2EE2 | 0x501B => {
+            VulcanLink {
+                led_interface: 3,
+                led_page: 0xFF00,
+                ctrl_interface: 1,
+                ctrl_page: 0xFF01,
+            }
+        }
         0x5001 => VulcanLink {
             led_interface: 4,
             led_page: 0xFF00,
@@ -417,7 +455,7 @@ pub fn vulcan_link(product: u16) -> VulcanLink {
 pub fn vulcan_enable(product: u16, enabled: bool) -> Vec<u8> {
     let on = u8::from(enabled);
     match product {
-        0x314C | 0x3124 | 0x69A0 | 0x30F7 | 0x311A | 0x2F4E | 0x2EE2 | 0x501B | 0x5001 => {
+        0x2F09 | 0x314C | 0x3124 | 0x69A0 | 0x30F7 | 0x311A | 0x2F4E | 0x2EE2 | 0x501B | 0x5001 => {
             vec![0x0E, 0x05, on, 0x00, 0x00]
         }
         _ => vec![0x15, 0x00, on],
@@ -457,7 +495,7 @@ pub fn vulcan_colors(
     if let Some(first) = reports.first_mut() {
         if header == 3 {
             first[3] = low_u8(usize::from(profile.length));
-        } else if vulcan_big_endian(major, minor) {
+        } else if product != 0x2F09 && vulcan_big_endian(major, minor) {
             let bytes = profile.length.to_be_bytes();
             first[3] = bytes[0];
             first[4] = bytes[1];
@@ -490,7 +528,17 @@ pub fn vulcan_colors(
                 led.color.b,
             )?;
         } else {
-            place_matrix(&mut reports, profile, header, data_length, *led)?;
+            let mut mapped = *led;
+            if product == 0x2F09 {
+                let Some(&slot) = usize::try_from(led.index)
+                    .ok()
+                    .and_then(|idx| direct::MINI_SLOTS.get(idx))
+                else {
+                    continue;
+                };
+                mapped.index = slot;
+            }
+            place_matrix(&mut reports, profile, header, data_length, mapped)?;
         }
     }
     Ok(reports)
@@ -741,6 +789,12 @@ fn vulcan_profile(product: u16) -> VulcanProfile {
             protocol: 2,
             turtle: false,
         },
+        0x2F09 => VulcanProfile {
+            length: 345,
+            column: 1,
+            protocol: 2,
+            turtle: false,
+        },
         0x314C => VulcanProfile {
             length: 378,
             column: 1,
@@ -907,7 +961,7 @@ mod tests {
 
     #[test]
     fn matcher_ignores_usage_only_on_ip_rows() {
-        assert_eq!(DETECTORS.len(), 27);
+        assert_eq!(DETECTORS.len(), 28);
         let vulcan = match_detector(&endpoint(ROCCAT_VID, 0x307A, 1, 11, 0x99)).unwrap();
         assert_eq!(vulcan.name, "Roccat Vulcan 100 Aimo");
         assert!(match_detector(&endpoint(ROCCAT_VID, 0x307A, 3, 0x0001, 0)).is_none());
