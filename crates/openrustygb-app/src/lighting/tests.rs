@@ -305,6 +305,16 @@ fn mini_pairs_collections_and_releases_after_failure() {
         Some("one".into()),
     );
     assert!(mini_led(std::slice::from_ref(&led), &ctrl, rule).is_ok());
+    for serial in [None, Some(Arc::from("")), Some(Arc::from("  "))] {
+        let mut unidentified = ctrl.clone();
+        unidentified.serial_number.clone_from(&serial);
+        led.serial_number = serial;
+        assert!(mini_led(std::slice::from_ref(&led), &unidentified, rule).is_err());
+    }
+    led.serial_number.clone_from(&ctrl.serial_number);
+    led.release_number = 1;
+    assert!(mini_led(std::slice::from_ref(&led), &ctrl, rule).is_err());
+    led.release_number = ctrl.release_number;
     led.serial_number = Some("two".into());
     assert!(mini_led(&[led], &ctrl, rule).is_err());
     assert!(unique(&[ctrl.clone(), ctrl], rule).is_err());

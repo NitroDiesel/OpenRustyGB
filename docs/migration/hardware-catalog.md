@@ -54,7 +54,7 @@ rollback of onboard settings.
 | Motospeed V70 | May save | Replaces all eight shared palette entries and updates active profile lighting. Skips unchanged blocks and verifies written profiles. Supports profile indices 0 through 3. |
 | Lenovo Legion K500 | May save | Static mode saves automatically. |
 | NZXT Kraken 2024 Plus | May save | Requires a recognized fan topology of 1 to 40 LEDs and checks the response. |
-| Roccat Kone XTD and Vulcan II Mini | Direct | Attempts to release direct control after three seconds or a transfer failure. Mini needs separate control and LED collections. |
+| Roccat Kone XTD and Vulcan II Mini | Direct | Attempts to release direct control after three seconds or a transfer failure. The Mini requires unique control and LED collections with the same nonempty serial number and firmware revision. Platforms that omit the serial cannot use this route. |
 
 Thirteen experimental MSI registrations retain the upstream opt-in guard.
 Operating-system guards remain visible in the catalog. Actual permissions,
