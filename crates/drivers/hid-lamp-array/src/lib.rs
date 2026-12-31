@@ -65,13 +65,42 @@ const HID_END_COLLECTION: u8 = 0xC0;
 const HID_USAGE_PAGE_CMD: u8 = 0x04;
 const HID_USAGE_CMD: u8 = 0x08;
 const HID_REPORT_ID_CMD: u8 = 0x84;
+const HID_FEATURE_CMD: u8 = 0xB0;
+const HID_PUSH: u8 = 0xA4;
+const HID_POP: u8 = 0xB4;
 
-const USAGE_LAMP_ARRAY_ATTRIBUTES: u32 = 0x02;
-const USAGE_LAMP_ATTRIBUTES_REQUEST: u32 = 0x20;
-const USAGE_LAMP_ATTRIBUTES_RESPONSE: u32 = 0x22;
-const USAGE_LAMP_MULTI_UPDATE: u32 = 0x50;
-const USAGE_LAMP_RANGE_UPDATE: u32 = 0x60;
-const USAGE_LAMP_ARRAY_CONTROL: u32 = 0x70;
+#[derive(Clone, Copy, Default)]
+struct HidGlobals {
+    page: u32,
+    report_id: u8,
+}
+
+#[derive(Clone, Copy)]
+enum LampReport {
+    ArrayAttributes,
+    AttributesRequest,
+    AttributesResponse,
+    MultiUpdate,
+    RangeUpdate,
+    Control,
+}
+
+impl LampReport {
+    fn from_usage(page: u32, usage: u32) -> Option<Self> {
+        if page != u32::from(USAGE_PAGE) {
+            return None;
+        }
+        match usage {
+            0x02 => Some(Self::ArrayAttributes),
+            0x20 => Some(Self::AttributesRequest),
+            0x22 => Some(Self::AttributesResponse),
+            0x50 => Some(Self::MultiUpdate),
+            0x60 => Some(Self::RangeUpdate),
+            0x70 => Some(Self::Control),
+            _ => None,
+        }
+    }
+}
 
 /// Report IDs discovered from a `LampArray` HID descriptor.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -365,8 +394,8 @@ pub fn matcher(endpoint: &HidEndpointInfo) -> HidDeviceMatch {
     }
 }
 
-/// Match both report-ID orderings seen in `LampArray` descriptors. Discard
-/// partial mappings if the descriptor ends inside an item or collection.
+/// Resolve `LampArray` report IDs at Feature fields, where HID globals take
+/// effect. Discard partial mappings on malformed framing or conflicting IDs.
 #[must_use]
 pub fn parse_report_ids(descriptor: &[u8]) -> ReportIds {
     read_report_ids(descriptor).unwrap_or_default()
@@ -374,11 +403,11 @@ pub fn parse_report_ids(descriptor: &[u8]) -> ReportIds {
 
 fn read_report_ids(mut descriptor: &[u8]) -> Option<ReportIds> {
     let mut ids = ReportIds::default();
-    let mut collection = None;
-    let mut depth = 0_usize;
-    let mut report_id = 0;
+    let mut globals = HidGlobals::default();
+    let mut saved_globals = Vec::new();
+    let mut enclosing = None;
+    let mut collections = Vec::new();
     let mut usage = None;
-    let mut page = 0;
     while let Some((&key, rest)) = descriptor.split_first() {
         if key == 0xfe {
             // Long items include a size byte and an extra tag byte.
@@ -395,16 +424,10 @@ fn read_report_ids(mut descriptor: &[u8]) -> Option<ReportIds> {
         bytes[..size].copy_from_slice(data);
         let value = u32::from_le_bytes(bytes);
         match key & 0xfc {
-            HID_USAGE_PAGE_CMD => page = value,
+            HID_USAGE_PAGE_CMD => globals.page = value,
             HID_USAGE_CMD => {
-                let local_page = if size == 4 { value >> 16 } else { page };
-                usage = (local_page == u32::from(USAGE_PAGE)).then_some(value & 0xffff);
-                if size == 4
-                    && report_id != 0
-                    && let Some(id) = usage
-                {
-                    assign_report_id(&mut ids, id, report_id)?;
-                }
+                let page = if size == 4 { value >> 16 } else { globals.page };
+                usage = LampReport::from_usage(page, value & 0xffff);
             }
             HID_REPORT_ID_CMD => {
                 let [id] = data else {
@@ -413,30 +436,28 @@ fn read_report_ids(mut descriptor: &[u8]) -> Option<ReportIds> {
                 if *id == 0 {
                     return None;
                 }
-                report_id = *id;
-                if let Some(id) = collection {
-                    assign_report_id(&mut ids, id, report_id)?;
-                }
+                globals.report_id = *id;
             }
+            HID_PUSH if size == 0 => saved_globals.push(globals),
+            HID_POP if size == 0 => globals = saved_globals.pop()?,
             _ if key == HID_COLLECTION => {
-                depth += 1;
-                collection = usage.take();
-                if report_id != 0
-                    && let Some(id) = collection
-                {
-                    assign_report_id(&mut ids, id, report_id)?;
-                }
+                collections.push(enclosing);
+                enclosing = usage.or(enclosing);
             }
-            _ if key == HID_END_COLLECTION => {
-                depth = depth.checked_sub(1)?;
-                collection = None;
-                usage = None;
-                report_id = 0;
+            _ if key == HID_END_COLLECTION => enclosing = collections.pop()?,
+            HID_FEATURE_CMD => {
+                if let Some(report) = enclosing.or(usage) {
+                    assign_report_id(&mut ids, report, globals.report_id)?;
+                }
             }
             _ => {}
         }
+        // Every Main item consumes local usages. Only Push/Pop scopes globals.
+        if key & 0x0c == 0 {
+            usage = None;
+        }
     }
-    (depth == 0).then_some(ids)
+    (collections.is_empty() && saved_globals.is_empty()).then_some(ids)
 }
 
 /// GET `LampArrayAttributesReport`: report ID plus 22 zeroed payload bytes.
@@ -800,17 +821,16 @@ pub fn description(
     }
 }
 
-fn assign_report_id(ids: &mut ReportIds, usage: u32, report_id: u8) -> Option<()> {
-    let slot = match usage {
-        USAGE_LAMP_ARRAY_ATTRIBUTES => &mut ids.lamp_array_attributes,
-        USAGE_LAMP_ATTRIBUTES_REQUEST => &mut ids.lamp_attributes_request,
-        USAGE_LAMP_ATTRIBUTES_RESPONSE => &mut ids.lamp_attributes_response,
-        USAGE_LAMP_MULTI_UPDATE => &mut ids.lamp_multi_update,
-        USAGE_LAMP_RANGE_UPDATE => &mut ids.lamp_range_update,
-        USAGE_LAMP_ARRAY_CONTROL => &mut ids.lamp_array_control,
-        _ => return Some(()),
+fn assign_report_id(ids: &mut ReportIds, report: LampReport, report_id: u8) -> Option<()> {
+    let slot = match report {
+        LampReport::ArrayAttributes => &mut ids.lamp_array_attributes,
+        LampReport::AttributesRequest => &mut ids.lamp_attributes_request,
+        LampReport::AttributesResponse => &mut ids.lamp_attributes_response,
+        LampReport::MultiUpdate => &mut ids.lamp_multi_update,
+        LampReport::RangeUpdate => &mut ids.lamp_range_update,
+        LampReport::Control => &mut ids.lamp_array_control,
     };
-    if *slot != 0 && *slot != report_id {
+    if report_id == 0 || (*slot != 0 && *slot != report_id) {
         return None;
     }
     *slot = report_id;
@@ -1021,32 +1041,29 @@ mod tests {
         )
     }
 
+    // Report ID, report usage and payload length without the ID byte.
+    const LAMP_REPORTS: [(u8, u8, u8); 6] = [
+        (1, 0x02, 22),
+        (2, 0x20, 2),
+        (3, 0x22, 28),
+        (4, 0x50, 50),
+        (5, 0x60, 9),
+        (6, 0x70, 1),
+    ];
+
     fn sample_descriptor() -> Vec<u8> {
-        vec![
-            0x05, 0x59, // Usage Page (0x59)
-            0x09, 0x01, // Usage (LampArray)
-            0xA1, 0x01, // Collection (Application)
-            0x85, 0x01, // Report ID 1
-            0x09, 0x02, // Usage (LampArrayAttributesReport)
-            0xA1, 0x02, // Collection (Logical)
-            0xC0, // End Collection
-            0x85, 0x02, // Report ID 2
-            0x09, 0x20, // Usage (LampAttributesRequest)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x03, // Report ID 3
-            0x09, 0x22, // Usage (LampAttributesResponse)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x04, // Report ID 4
-            0x09, 0x50, // Usage (LampMultiUpdate)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x05, // Report ID 5
-            0x09, 0x60, // Usage (LampRangeUpdate)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x06, // Report ID 6
-            0x09, 0x70, // Usage (LampArrayControl)
-            0xA1, 0x02, 0xC0, //
-            0xC0, // End Collection
-        ]
+        let mut descriptor = vec![
+            0x05, 0x59, 0x09, 0x01, 0xA1, 0x01, // LampArray application
+            0x75, 8, // Report size in bits
+        ];
+        for (id, usage, count) in LAMP_REPORTS {
+            descriptor.extend([
+                0x85, id, 0x09, usage, 0xA1, 2, // ID before the logical collection
+                0x95, count, 0xB1, 2, 0xC0, // Report count, Feature, End Collection
+            ]);
+        }
+        descriptor.push(0xC0);
+        descriptor
     }
 
     fn lamp(id: u16, x: u32, y: u32, key: u8) -> LampAttributes {
@@ -1096,6 +1113,73 @@ mod tests {
     }
 
     #[test]
+    fn first_feature_uses_the_override_inside_the_report_collection() {
+        let mut descriptor = vec![
+            0x05, 0x59, 0x09, 1, 0xA1, 1, // LampArray application
+            0x75, 8, 0x95, 1, 0x85, 7, // previous report ID
+            0x0B, 1, 0, 0, 0xFF, 0xB1, 2, // vendor Feature
+        ];
+        for (id, usage, count) in LAMP_REPORTS {
+            descriptor.extend([9, usage, 0xA1, 2, 0x85, id, 0x95, count, 0xB1, 2, 0xC0]);
+        }
+        descriptor.push(0xC0);
+        let mut io = Session {
+            attributes: attributes_report(1),
+            ..Session::default()
+        };
+        apply_direct(&mut io, &descriptor, &[Rgb8::new(11, 22, 33)]).unwrap();
+        assert_eq!(io.control, [[6, 0]]);
+        assert_eq!(&io.updates[0][..3], &[4, 1, 1]);
+    }
+
+    #[test]
+    fn nested_collections_and_saved_globals_have_independent_scopes() {
+        let descriptor = [
+            0x05, 0x59, 0x85, 6, // Lighting page, control ID
+            0x09, 0x70, 0xA1, 2,    // Control collection
+            0xA4, // Push
+            0x06, 0, 0xFF, 0x85, 7, // vendor page and temporary ID
+            0x09, 2, 0xA1, 2, 0x81, 2, 0xC0, // nested Input
+            0xB4, // Pop
+            0x09, 0x71, 0xB1, 2, // AutonomousMode Feature belongs to Control
+            0xC0, 0x09, 0x02, 0xA1, 2, 0x85, 1, 0xB1, 2, 0xC0,
+        ];
+        let ids = parse_report_ids(&descriptor);
+        assert_eq!(ids.lamp_array_control, 6);
+        assert_eq!(ids.lamp_array_attributes, 1);
+    }
+
+    #[test]
+    fn report_id_survives_collection_boundaries_until_replaced() {
+        let descriptor = [
+            0x05, 0x59, 0x85, 4, // Lighting page and global report ID
+            0x09, 0x01, 0xA1, 2, 0x81, 2, 0xC0, // unrelated Input
+            0x09, 0x50, 0xA1, 2, // MultiUpdate inherits ID 4
+            0x09, 0x03, 0xB1, 2, 0x09, 0x55, 0xB1, 2, 0xC0, // two Feature fields
+        ];
+        assert_eq!(parse_report_ids(&descriptor).lamp_multi_update, 4);
+    }
+
+    #[test]
+    fn only_features_establish_report_ids() {
+        let descriptor = [
+            0x05, 0x59, 0x85, 7, 0x09, 0x70, 0xA1, 2, 0xC0, // empty collection
+            0x0B, 0x50, 0, 0x59, 0, 0x81, 2, // Input consumes its extended usage
+            0x09, 0x20, 0x91, 2, // Output consumes its usage
+            0xB1, 2, // unrelated Feature
+        ];
+        assert_eq!(parse_report_ids(&descriptor), ReportIds::default());
+    }
+
+    #[test]
+    fn changing_the_id_after_a_feature_in_the_same_collection_is_ambiguous() {
+        let mut descriptor = sample_descriptor();
+        descriptor.truncate(descriptor.len() - 2); // keep the control collection open
+        descriptor.extend([0x85, 7, 0xB1, 2, 0xC0, 0xC0]);
+        assert_eq!(parse_report_ids(&descriptor), ReportIds::default());
+    }
+
+    #[test]
     fn malformed_or_ambiguous_descriptors_never_start_an_exchange() {
         let descriptor = sample_descriptor();
         let mut truncated = descriptor.clone();
@@ -1104,6 +1188,10 @@ mod tests {
         truncated_long.extend([0xfe, 2, 1, 0]);
         let mut unclosed = descriptor.clone();
         unclosed.pop();
+        let mut unbalanced_push = descriptor.clone();
+        unbalanced_push.push(0xA4);
+        let mut unmatched_pop = descriptor.clone();
+        unmatched_pop.push(0xB4);
         let mut repeated_id = descriptor.clone();
         let control = repeated_id
             .windows(2)
@@ -1113,13 +1201,15 @@ mod tests {
         // A second collection maps the same control usage to a different ID.
         // Accepting the last one could redirect the mode change.
         let mut conflicting_control = descriptor.clone();
-        conflicting_control.extend([0x85, 7, 0x09, 0x70, 0xA1, 2, 0xC0]);
+        conflicting_control.extend([0x85, 7, 0x09, 0x70, 0xA1, 2, 0xB1, 2, 0xC0]);
         let mut other_page = vec![0x06, 0x59, 0xff];
         other_page.extend(&descriptor[2..]);
         for invalid in [
             truncated,
             truncated_long,
             unclosed,
+            unbalanced_push,
+            unmatched_pop,
             repeated_id,
             conflicting_control,
             other_page,
@@ -1182,12 +1272,22 @@ mod tests {
 
     #[test]
     fn report_id_after_collection_still_maps_usage() {
-        let descriptor = [
-            0x05, 0x59, 0x09, 0x02, 0xA1, 0x02, 0x85, 0x11, 0xC0, 0x09, 0x20, 0xA1, 0x02, 0x85,
-            0x12, 0xC0, 0x09, 0x22, 0xA1, 0x02, 0x85, 0x13, 0xC0, 0x09, 0x50, 0xA1, 0x02, 0x85,
-            0x14, 0xC0, 0x09, 0x60, 0xA1, 0x02, 0x85, 0x15, 0xC0, 0x09, 0x70, 0xA1, 0x02, 0x85,
-            0x16, 0xC0,
-        ];
+        let mut descriptor = vec![0x05, 0x59, 0x75, 8];
+        for (id, usage, count) in LAMP_REPORTS {
+            descriptor.extend([
+                0x09,
+                usage,
+                0xA1,
+                2,
+                0x85,
+                id + 0x10,
+                0x95,
+                count,
+                0xB1,
+                2,
+                0xC0,
+            ]);
+        }
         let ids = parse_report_ids(&descriptor);
         assert_eq!(ids.lamp_array_attributes, 0x11);
         assert_eq!(ids.lamp_attributes_request, 0x12);
@@ -1202,6 +1302,7 @@ mod tests {
         let descriptor = [
             0x85, 0x07, // Report ID 7 already in scope
             0x0B, 0x50, 0x00, 0x59, 0x00, // Usage 0x0059:0050 (4-byte)
+            0xB1, 2, // Feature
         ];
         let ids = parse_report_ids(&descriptor);
         assert_eq!(ids.lamp_multi_update, 7);

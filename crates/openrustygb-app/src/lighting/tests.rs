@@ -338,8 +338,9 @@ fn omni_requires_complete_lamparray_and_uses_reported_count() {
     let mut io = Fake::default();
     let mut desc = vec![5, 0x59, 9, 1, 0xa1, 1];
     assert!(omni(&mut io, &desc, COLOR).is_err());
+    desc.extend([0x85, 7, 0x0b, 1, 0, 0, 0xff, 0xb1, 2]); // unrelated vendor Feature
     for (id, usage) in (1..=6).zip([2, 0x20, 0x22, 0x50, 0x60, 0x70]) {
-        desc.extend([0x85, id, 9, usage, 0xa1, 2, 0xc0]);
+        desc.extend([9, usage, 0xa1, 2, 0x85, id, 0xb1, 2, 0xc0]);
     }
     desc.push(0xc0);
     let mut attrs = vec![0; 23];

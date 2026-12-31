@@ -505,13 +505,19 @@ where
     match (data, exchange(io, &end_report())) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(data), Err(end)) => Err(CherryApplyError::CloseFailed { data, end }),
-        (Err(e), _) | (_, Err(e)) => Err(CherryApplyError::Io(e)),
+        // The protocol does not give us a verified command identifier in
+        // replies. After a missed read, this may be the earlier packet's reply.
+        (Err(data @ (IoError::Timeout | IoError::Read(_))), Ok(())) => {
+            Err(CherryApplyError::CloseUnconfirmed { data })
+        }
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(CherryApplyError::Io(e)),
     }
 }
 #[derive(Debug)]
 pub enum CherryApplyError<E> {
     Settings(SettingsError),
     Io(IoError<E>),
+    CloseUnconfirmed { data: IoError<E> },
     CloseFailed { data: IoError<E>, end: IoError<E> },
 }
 impl<E: fmt::Display> fmt::Display for CherryApplyError<E> {
@@ -519,6 +525,12 @@ impl<E: fmt::Display> fmt::Display for CherryApplyError<E> {
         match self {
             Self::Settings(e) => write!(f, "invalid Cherry settings: {e}"),
             Self::Io(e) => write!(f, "Cherry transport error: {e}"),
+            Self::CloseUnconfirmed { data } => {
+                write!(
+                    f,
+                    "Cherry update failed ({data}). End is unconfirmed because a reply may have arrived late."
+                )
+            }
             Self::CloseFailed { data, end } => {
                 write!(f, "Cherry update failed ({data}) and End failed ({end})")
             }
@@ -700,6 +712,8 @@ mod tests {
         writes: Vec<[u8; REPORT_LEN]>,
         reads: usize,
         timeout_at: Option<usize>,
+        late_reply: Option<[u8; REPORT_LEN]>,
+        fail_end: bool,
     }
 
     impl OutputWriter<REPORT_LEN> for FakeIo {
@@ -709,6 +723,9 @@ mod tests {
             report: &OutputReport<REPORT_LEN>,
         ) -> Result<usize, Self::Error> {
             self.writes.push(*report.as_bytes());
+            if self.fail_end && report.as_bytes()[3] == 2 {
+                return Err(std::io::Error::other("disconnected during End"));
+            }
             Ok(REPORT_LEN)
         }
     }
@@ -723,9 +740,11 @@ mod tests {
             assert_eq!(timeout_ms, 2_000);
             self.reads += 1;
             if self.timeout_at == Some(self.reads) {
+                self.late_reply = self.writes.last().copied();
                 return Ok(0);
             }
-            report.fill(0);
+            // The next read gets the delayed packet. No separate End reply arrives.
+            *report = self.late_reply.take().unwrap_or([0; REPORT_LEN]);
             Ok(REPORT_LEN)
         }
     }
@@ -793,6 +812,47 @@ mod tests {
             apply_colors(&mut ShortWriteIo, &[Rgb8::new(1, 2, 3); LED_COUNT]),
             Err(CherryApplyError::Io(IoError::Write(_)))
         ));
+    }
+
+    #[test]
+    fn a_late_reply_after_a_timeout_cannot_confirm_end() {
+        for failed in [1, 3] {
+            let mut io = FakeIo {
+                timeout_at: Some(failed),
+                ..FakeIo::default()
+            };
+            let colors = [Rgb8::new(1, 2, 3); LED_COUNT];
+            let err = apply_colors(&mut io, &colors).unwrap_err();
+            assert!(matches!(
+                err,
+                CherryApplyError::CloseUnconfirmed {
+                    data: IoError::Timeout
+                }
+            ));
+            assert!(err.to_string().contains("no keyboard acknowledgement"));
+            assert!(err.to_string().contains("End is unconfirmed"), "{err}");
+            assert_eq!(io.writes.len(), failed + 1);
+            assert_eq!(io.writes.last().unwrap()[3], 2);
+            assert_eq!(io.reads, failed + 1);
+        }
+    }
+
+    #[test]
+    fn failed_end_preserves_both_the_timeout_and_the_write_failure() {
+        let mut io = FakeIo {
+            timeout_at: Some(1),
+            fail_end: true,
+            ..FakeIo::default()
+        };
+        let error = apply_colors(&mut io, &[Rgb8::new(1, 2, 3); LED_COUNT]).unwrap_err();
+        assert!(matches!(
+            error,
+            CherryApplyError::CloseFailed {
+                data: IoError::Timeout,
+                end: IoError::Write(_)
+            }
+        ));
+        assert_eq!((io.writes.len(), io.reads), (2, 1));
     }
 
     #[test]
