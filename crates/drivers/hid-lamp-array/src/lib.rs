@@ -85,20 +85,28 @@ enum LampReport {
     Control,
 }
 
-impl LampReport {
+// An explicit usage on another page starts its own scope. Only an unnamed
+// group or a lighting subgroup without its own report inherits the parent.
+#[derive(Clone, Copy)]
+enum LampUsage {
+    Report(LampReport),
+    OtherPage,
+}
+
+impl LampUsage {
     fn from_usage(page: u32, usage: u32) -> Option<Self> {
         if page != u32::from(USAGE_PAGE) {
-            return None;
+            return Some(Self::OtherPage);
         }
-        match usage {
-            0x02 => Some(Self::ArrayAttributes),
-            0x20 => Some(Self::AttributesRequest),
-            0x22 => Some(Self::AttributesResponse),
-            0x50 => Some(Self::MultiUpdate),
-            0x60 => Some(Self::RangeUpdate),
-            0x70 => Some(Self::Control),
-            _ => None,
-        }
+        Some(Self::Report(match usage {
+            0x02 => LampReport::ArrayAttributes,
+            0x20 => LampReport::AttributesRequest,
+            0x22 => LampReport::AttributesResponse,
+            0x50 => LampReport::MultiUpdate,
+            0x60 => LampReport::RangeUpdate,
+            0x70 => LampReport::Control,
+            _ => return None,
+        }))
     }
 }
 
@@ -427,7 +435,7 @@ fn read_report_ids(mut descriptor: &[u8]) -> Option<ReportIds> {
             HID_USAGE_PAGE_CMD => globals.page = value,
             HID_USAGE_CMD => {
                 let page = if size == 4 { value >> 16 } else { globals.page };
-                usage = LampReport::from_usage(page, value & 0xffff);
+                usage = LampUsage::from_usage(page, value & 0xffff);
             }
             HID_REPORT_ID_CMD => {
                 let [id] = data else {
@@ -446,7 +454,7 @@ fn read_report_ids(mut descriptor: &[u8]) -> Option<ReportIds> {
             }
             _ if key == HID_END_COLLECTION => enclosing = collections.pop()?,
             HID_FEATURE_CMD => {
-                if let Some(report) = enclosing.or(usage) {
+                if let Some(LampUsage::Report(report)) = enclosing.or(usage) {
                     assign_report_id(&mut ids, report, globals.report_id)?;
                 }
             }
@@ -1052,6 +1060,10 @@ mod tests {
     ];
 
     fn sample_descriptor() -> Vec<u8> {
+        descriptor_with_control_fields(&[0x09, 0x71, 0xB1, 2]) // AutonomousMode
+    }
+
+    fn descriptor_with_control_fields(fields: &[u8]) -> Vec<u8> {
         let mut descriptor = vec![
             0x05, 0x59, 0x09, 0x01, 0xA1, 0x01, // LampArray application
             0x75, 8, // Report size in bits
@@ -1059,8 +1071,14 @@ mod tests {
         for (id, usage, count) in LAMP_REPORTS {
             descriptor.extend([
                 0x85, id, 0x09, usage, 0xA1, 2, // ID before the logical collection
-                0x95, count, 0xB1, 2, 0xC0, // Report count, Feature, End Collection
+                0x95, count, // Report count
             ]);
+            if usage == 0x70 {
+                descriptor.extend_from_slice(fields);
+            } else {
+                descriptor.extend([0xB1, 2]);
+            }
+            descriptor.push(0xC0);
         }
         descriptor.push(0xC0);
         descriptor
@@ -1133,16 +1151,50 @@ mod tests {
     }
 
     #[test]
+    fn nested_vendor_feature_does_not_conflict_with_direct_control() {
+        let descriptor = descriptor_with_control_fields(&[
+            0x09, 0x71, 0xB1, 2, // AutonomousMode on ID 6
+            0x06, 0, 0xFF, 0x09, 0x70, 0xA1, 2, // vendor collection, same usage number
+            0x85, 7, 0x09, 1, 0xB1, 2, // vendor Feature on ID 7
+            0xC0,
+        ]);
+        let mut io = Session {
+            attributes: attributes_report(1),
+            ..Session::default()
+        };
+        apply_direct(&mut io, &descriptor, &[Rgb8::new(1, 2, 3)]).unwrap();
+        assert_eq!(io.control, [[6, 0]]);
+        assert_eq!(io.updates[0][0], 4);
+    }
+
+    #[test]
+    fn nested_vendor_feature_cannot_supply_a_missing_control_id() {
+        let descriptor = descriptor_with_control_fields(&[
+            0x0B, 0x70, 0, 0, 0xFF, 0xA1, 2, // vendor usage with a local page
+            0x85, 7, 0x09, 0x70, 0xB1, 2, // the field usage cannot override that scope
+            0xC0,
+        ]);
+        let ids = parse_report_ids(&descriptor);
+        assert_eq!(ids.lamp_multi_update, 4);
+        assert_eq!(ids.lamp_array_control, 0);
+        let mut io = Session::default();
+        assert!(apply_direct(&mut io, &descriptor, &[Rgb8::new(1, 2, 3)]).is_err());
+        assert_eq!(io.reads, 0);
+        assert!(io.control.is_empty() && io.updates.is_empty());
+    }
+
+    #[test]
     fn nested_collections_and_saved_globals_have_independent_scopes() {
         let descriptor = [
             0x05, 0x59, 0x85, 6, // Lighting page, control ID
             0x09, 0x70, 0xA1, 2,    // Control collection
             0xA4, // Push
             0x06, 0, 0xFF, 0x85, 7, // vendor page and temporary ID
-            0x09, 2, 0xA1, 2, 0x81, 2, 0xC0, // nested Input
+            0x09, 2, 0xA1, 2, 0xB1, 2, 0xC0, // nested vendor Feature
             0xB4, // Pop
+            0xA1, 2, // unnamed group within Control
             0x09, 0x71, 0xB1, 2, // AutonomousMode Feature belongs to Control
-            0xC0, 0x09, 0x02, 0xA1, 2, 0x85, 1, 0xB1, 2, 0xC0,
+            0xC0, 0xC0, 0x09, 0x02, 0xA1, 2, 0x85, 1, 0xB1, 2, 0xC0,
         ];
         let ids = parse_report_ids(&descriptor);
         assert_eq!(ids.lamp_array_control, 6);
@@ -1173,9 +1225,7 @@ mod tests {
 
     #[test]
     fn changing_the_id_after_a_feature_in_the_same_collection_is_ambiguous() {
-        let mut descriptor = sample_descriptor();
-        descriptor.truncate(descriptor.len() - 2); // keep the control collection open
-        descriptor.extend([0x85, 7, 0xB1, 2, 0xC0, 0xC0]);
+        let descriptor = descriptor_with_control_fields(&[0xB1, 2, 0x85, 7, 0xB1, 2]);
         assert_eq!(parse_report_ids(&descriptor), ReportIds::default());
     }
 
