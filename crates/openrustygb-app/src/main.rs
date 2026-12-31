@@ -22296,8 +22296,11 @@ fn set_lamp_array(colors: &[Rgb8]) -> Result<(), Box<dyn Error>> {
         HidOutput::<LAMP_ARRAY_OPEN_LEN>::open_matching(&endpoint, lamp_array_matcher(&endpoint))?;
     let mut descriptor = [0_u8; REPORT_DESCRIPTOR_MAX_LEN];
     let size = output.get_report_descriptor(&mut descriptor)?;
-    apply_lamp_array(&mut output, &descriptor[..size], colors)?;
-    println!("Applied one explicitly confirmed reversible HID LampArray Direct update.");
+    let bytes = descriptor
+        .get(..size)
+        .ok_or("invalid HID descriptor length")?;
+    apply_lamp_array(&mut output, bytes, colors)?;
+    println!("Sent one HID LampArray Direct update. Verify the result on the device.");
     Ok(())
 }
 
@@ -22307,6 +22310,11 @@ fn dispatch_lamp_array_write(args: &[String]) -> Result<bool, Box<dyn Error>> {
     };
     if command != "set-hid-lamp-array" || confirmation != "--confirm-reversible-write" {
         return Ok(false);
+    }
+    if colors.is_empty() || colors.len() > usize::from(u16::MAX) {
+        return Err(
+            "HID LampArray requires 1 to 65535 colors, up to the reported lamp count".into(),
+        );
     }
     let colors: Result<Vec<_>, _> = colors.iter().map(|value| parse_rgb(value)).collect();
     set_lamp_array(&colors?)?;
@@ -28263,6 +28271,13 @@ mod tests {
         let wrong =
             ["set-hid-lamp-array", "--confirm-persistent-write", "112233"].map(String::from);
         assert!(!dispatch_lamp_array_write(&wrong).unwrap());
+        let empty = ["set-hid-lamp-array", "--confirm-reversible-write"].map(String::from);
+        assert!(
+            dispatch_lamp_array_write(&empty)
+                .unwrap_err()
+                .to_string()
+                .contains("requires 1")
+        );
     }
 
     #[test]
