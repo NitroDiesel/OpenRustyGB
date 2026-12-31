@@ -614,6 +614,29 @@ mod tests {
     }
 
     #[test]
+    fn everest60_slash_and_up_arrow_have_distinct_wire_addresses() {
+        let mut colors = everest60_colors();
+        for (i, led) in EVEREST60_LEDS.iter().enumerate() {
+            match led.name {
+                "Key: /" => colors[i] = Rgb8::new(21, 22, 23),
+                "Key: Up Arrow" => colors[i] = Rgb8::new(31, 32, 33),
+                _ => {}
+            }
+        }
+        let reports = everest60_direct_reports(&colors, 4).unwrap();
+        let bytes = reports[1..reports.len() - 1]
+            .iter()
+            .flat_map(|report| &report.as_bytes()[9..])
+            .copied()
+            .collect::<Vec<_>>();
+        let leds = bytes[..EVEREST60_LED_COUNT * 4].as_chunks::<4>().0;
+        assert!(leds.contains(&[94, 21, 22, 23]));
+        assert!(leds.contains(&[99, 31, 32, 33]));
+        let addresses: std::collections::BTreeSet<_> = leds.iter().map(|led| led[0]).collect();
+        assert_eq!(addresses.len(), EVEREST60_LED_COUNT);
+    }
+
+    #[test]
     fn everest60_direct_goldens_and_apply_skip_save() {
         let reports = everest60_direct_reports(&everest60_colors(), 4).unwrap();
         assert_eq!(reports[0].as_bytes()[1], EVEREST60_START_DIRECT);

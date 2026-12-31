@@ -98,7 +98,7 @@ pub const EVEREST60_LEDS: [Led; 147] = [
     Led { name: "Key: ,", value: 92 },
     Led { name: "Key: .", value: 93 },
     Led { name: "Key: Right Shift", value: 97 },
-    Led { name: "Key: /", value: 99 },
+    Led { name: "Key: /", value: 94 },
     Led { name: "Key: Delete", value: 56 },
     Led { name: "Key: Up Arrow", value: 99 },
     Led { name: "Edge 20", value: 145 },
