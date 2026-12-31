@@ -450,7 +450,13 @@ mod tests {
         assert_eq!(description.led_names.len(), LED_COUNT);
         assert_eq!(description.led_names[0], "LED 0");
         assert_eq!(description.led_names[107], "LED 107");
+        assert_eq!((MATRIX_HEIGHT, MATRIX_WIDTH), (9, 12));
         assert_eq!(MATRIX_WIDTH * MATRIX_HEIGHT, LED_COUNT);
+        assert_eq!(MATRIX_MAP[MATRIX_WIDTH], 25);
+        assert_eq!(
+            &MATRIX_MAP[8 * MATRIX_WIDTH..],
+            &[18, 35, 36, 53, 54, 71, 72, 89, 90, 107, 0, 17]
+        );
         assert_eq!(
             &MATRIX_MAP[..12],
             &[26, 27, 44, 45, 62, 63, 80, 81, 98, 99, 8, 9]

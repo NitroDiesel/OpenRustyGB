@@ -1400,7 +1400,8 @@ device completes its live validation.
 - Match: exact VID/PID plus interface `1` and usage page `FF1C`; native detector does not constrain usage
 - Preserved model: one 6x21 Keyboard matrix zone with 126 logical LEDs and original matrix indexing; Custom plus all upstream hardware modes, including product-gated unofficial modes
 - Preserved settings: brightness raw range `0..4`; speed raw range `4..0` with native default `2`; random-color flag and mode RGB bytes
-- Preserved output: 64-byte HID output reports using report ID `04`, 54-byte custom-color chunks with little-endian offsets, one blocking 64-byte input acknowledgement after every output, and the native mode parameter packet
+- Output uses 64-byte HID reports with ID `04`. Begin and End surround seven 54-byte custom-color chunks with little-endian offsets. A mode change uses the single parameter packet. Each report waits up to two seconds for input. The driver stops on a timeout or transfer error and attempts End once if Begin was fully written. End cannot undo a partial onboard change.
+- After a timeout or read error, a late reply could belong to an earlier command. The driver reports End as unconfirmed in that case and retains the original error. If End also fails, it reports both errors. No write is retried.
 - Checksum parity: reproduces the pinned implementation's signed-`char` additive checksum semantics over bytes 3..63 rather than silently changing high-bit color behavior
 - Safety boundary: all lighting changes require `--confirm-persistent-write` because upstream marks every exposed Cherry mode, including Custom, as automatic-save; probe is enumeration-only and never opens a device
 - Verification: all 25 exact endpoint matches plus interface negative, mode packet golden, checksum validation, seven custom-color chunk offsets, model-shape test, focused tests and strict Clippy
@@ -2334,7 +2335,7 @@ Physical Nollie hardware was not present for this contraction; no HID device was
 - Devices: Mountain Everest `3282:0001` interface 3 usage `FF00:0001` (151 LEDs, output reports) and Everest 60 ANSI `0005` / ISO `0006` interface 2 usage `FFFF:0001` (147 LEDs, feature reports).
 - Behavior: Direct is 65-byte HID. Everest Direct uses OutputWriter; Everest 60 Direct uses FeatureWriter plus FeatureReader acknowledgements. Save is a separate persistent command.
 - Safety: `probe-mountain-keyboard` enumerates only. Direct requires `--confirm-reversible-write`; save requires `--confirm-persistent-write`. No device was opened during validation.
-- Verification: 6/6 driver tests, strict Clippy, and the app guard tests.
+- Verification includes checking all Everest 60 LED addresses for duplicates and sending distinct offline test colors to slash (94) and Up Arrow (99).
 - Deleted native files: the `MountainKeyboardController` tree including detector.
 
 ## RoyuanKeyboardController
@@ -2429,8 +2430,11 @@ Physical Nollie hardware was not present for this contraction; no HID device was
 
 - Device: HID LampArray (`Lighting And Illumination` usage page `0x59`, usage `0x01`). Native detector is `REGISTER_HID_DETECTOR_PU_ONLY`; VID, PID, and interface are unconstrained.
 - Behavior: report IDs come from `hid_get_report_descriptor`. Direct GET of `LampArrayAttributes` then SET `LampArrayControl` autonomous `0` and 51-byte `LampMultiUpdate` feature reports of up to eight lamps with intensity `255`. Native does not register when lamp count is 0.
-- Safety: `probe-hid-lamp-array` is enumeration only. `set-hid-lamp-array` requires `--confirm-reversible-write` and refuses more than one matching endpoint. No device was opened during validation.
-- Verification: driver packet tests including apply-direct ordering, strict Clippy, and the app guard test.
+- Safety: `probe-hid-lamp-array` only enumerates. `set-hid-lamp-array` requires `--confirm-reversible-write` and one matching endpoint. Klipsch Lumina is excluded. Before entering Direct mode the driver checks descriptor framing, distinct report IDs, the 23-byte attributes response and its ID. It accepts one color per lamp starting at zero, up to the reported count. A failed update stops further frames and attempts autonomous mode once on the original handle. This cannot restore an earlier custom color.
+- December review covered the 29-byte per-lamp report, audio device kinds, the Menu and modifier key indices and numbered labels for unnamed lamps. The CLI directly addresses lamp indices. It does not request individual lamp positions. Dense maps larger than 64 MiB return an empty layout. The synchronous writer finishes before its handle drops and has no device thread to join.
+- The parser takes the active report ID at each Feature field, following the [HID 1.11 item rules](https://www.usb.org/sites/default/files/hid1_11.pdf) in sections 6.2.2.7 and 6.2.2.8. An ID inherited at collection entry may change before the first field. Conflicting IDs on actual fields still stop the update.
+- A nested vendor collection cannot supply or override a lighting report ID. When that collection ends, the parser resumes the enclosing lighting report. A missing control ID stops the command before any transfer.
+- Verification used simulated reports, including invalid lengths and IDs, partial updates, transfer failures and a failed recovery. No physical device was opened.
 - Deleted native files: the `HIDLampArrayController` tree including detector, HID parser helper, and RGB controller.
 
 ## CorsairICueLinkController

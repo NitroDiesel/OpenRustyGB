@@ -88,19 +88,23 @@ impl Plan {
     fn execute(&self) -> Result<()> {
         let endpoints = HidInventory::enumerate()?;
         let ep = unique(&endpoints, self.rule)?;
+        let pair = (ep.vendor_id, ep.product_id) == (0x1e7d, 0x2f09);
+        let companion = pair
+            .then(|| mini_led(&endpoints, ep, self.rule))
+            .transpose()?;
         let mut device = HidOutput::<65>::open_matching(ep, self.rule)?;
-        match (ep.vendor_id, ep.product_id) {
-            (0x1e7d, 0x2f09) => {
-                let (led, rule) = mini_led(&endpoints, ep, self.rule)?;
+        match companion {
+            Some((led, rule)) => {
                 let mut leds = HidOutput::<65>::open_matching(led, rule)?;
                 openrustygb_driver_roccat::direct::mini(&mut device, &mut leds, self.color)?;
             }
-            (0x0b05, 0x1ace) => {
+            None if (ep.vendor_id, ep.product_id) == (0x0b05, 0x1ace) => {
                 let mut descriptor = [0; REPORT_DESCRIPTOR_MAX_LEN];
                 let n = device.get_report_descriptor(&mut descriptor)?;
-                omni(&mut device, &descriptor[..n], self.color)?;
+                let bytes = descriptor.get(..n).ok_or("invalid HID descriptor length")?;
+                omni(&mut device, bytes, self.color)?;
             }
-            _ => self.apply(&mut device)?,
+            None => self.apply(&mut device)?,
         }
         println!(
             "Lighting transfer completed for {}. Verify the result on the device.",
@@ -132,6 +136,15 @@ fn mini_led<'a>(
         ..rule
     };
     let led = unique(endpoints, led_rule)?;
+    // Two incomplete keyboards can each supply one of the two collections.
+    // A matching firmware revision alone cannot establish a physical pair.
+    if ctrl
+        .serial_number
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err("Vulcan II Mini requires a shared, nonempty serial number".into());
+    }
     if ctrl.serial_number != led.serial_number || ctrl.release_number != led.release_number {
         return Err("Vulcan interfaces disagree about device identity".into());
     }

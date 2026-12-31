@@ -13,7 +13,7 @@ check the 18 dedicated lighting routes separately. The queue below stays open fo
 protocol, lifecycle and failure-handling review.
 
 - [Ten added families](ported-families.md#december-2026-additions) have Rust implementations. Framework EC and both MSI motherboard families stop at offline plans. None of the ten has physical test evidence.
-- 81 retained families have changed files. Two GPU tables were refreshed. The other 79 still need a complete review, including the partial LampArray change. 114 retained directories have no direct path changes. Changes in shared code can affect them too.
+- 81 retained families have changed files. Two GPU tables were refreshed. Of the other 79, four have had their December changes checked offline and 75 still need that review. The two GPU families still need behavior checks too. Another 114 retained directories have no direct path changes. Changes in shared code can affect them too.
 - Gainward and PNY moved under Palit upstream. Palit now lists 69 rows and
   separates V1 block writes from V2 byte plans. Review overlapping routes
   before retiring the separate Rust drivers.
@@ -39,7 +39,7 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | AsusMonitorController | 1 | [asus-monitor](../../crates/drivers/asus-monitor) | Review pending |
 | AsusTUFLaptopController | 1 | [asus-tuf-laptop](../../crates/drivers/asus-tuf-laptop) | Review pending |
 | BlinkyTapeController | 1 | [blinkytape](../../crates/drivers/blinkytape) | Review pending |
-| CherryKeyboardController | 1 | [cherry-keyboard](../../crates/drivers/cherry-keyboard) | Review pending |
+| CherryKeyboardController | 1 | [cherry-keyboard](../../crates/drivers/cherry-keyboard) | December change checked offline. Custom updates send Begin, seven color reports and End. Tests cover lost replies, short writes and cleanup. |
 | ClevoKeyboardController | 5 | [clevo-keyboard](../../crates/drivers/clevo-keyboard) | Review pending |
 | ColorfulGPUController | 4 | [colorful-gpu](../../crates/drivers/colorful-gpu) | Review pending |
 | CoolerMasterController | 15 | [cooler-master](../../crates/drivers/cooler-master) | Review pending |
@@ -72,11 +72,11 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | GigabyteRGBFusionGPUController | 2 | [gigabyte-rgb-fusion-gpu](../../crates/drivers/gigabyte-rgb-fusion-gpu) | Review pending |
 | GigabyteSuperIORGBController | 3 | [gigabyte-superio-rgb](../../crates/drivers/gigabyte-superio-rgb) | Review pending |
 | GoveeController | 5 | [govee](../../crates/drivers/govee) | Review pending |
-| HIDLampArrayController | 3 | [hid-lamp-array](../../crates/drivers/hid-lamp-array) | Klipsch exclusion added. Review other generic routing and reports. |
+| HIDLampArrayController | 3 | [hid-lamp-array](../../crates/drivers/hid-lamp-array) | December changes checked offline. See [reports and failure handling](ported-families.md#hidlamparraycontroller). Live per-lamp discovery remains open. |
 | HYTEMousematController | 2 | [hyte-mousemat](../../crates/drivers/hyte-mousemat) | Review pending |
 | HYTENexusController | 2 | [hyte-nexus](../../crates/drivers/hyte-nexus) | Review pending |
 | HoltekController | 8 | [holtek](../../crates/drivers/holtek) | A1FA platform selectors checked. Linux access without a hidraw node and device behavior remain open. |
-| HyperXMicrophoneV2Controller | 1 | [hyperx-microphone-v2](../../crates/drivers/hyperx-microphone-v2) | Review pending |
+| HyperXMicrophoneV2Controller | 1 | [hyperx-microphone-v2](../../crates/drivers/hyperx-microphone-v2) | December change checked offline. QuadCast 2 S already has the corrected 9 rows by 12 columns. Driver and explorer tests cover row boundaries. |
 | JGINYUEInternalUSBV2Controller | 1 | [jginyue-internal-usb-v2](../../crates/drivers/jginyue-internal-usb-v2) | Review pending |
 | KingstonFuryDRAMController | 1 | [kingston-fury-dram](../../crates/drivers/kingston-fury-dram) | Review pending |
 | KlipschLuminaController | 5 | [klipsch-lumina](../../crates/drivers/klipsch-lumina) | New. ProMedia Lumina direct and firmware effects, 12 LEDs. Excluded from generic LampArray routing. Windows state read unavailable, commands refuse there. |
@@ -91,7 +91,7 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | MSIMotherboardController | 11 | [msi-motherboard](../../crates/drivers/msi-motherboard) | Review pending |
 | MSIMysticLightSMBusController | 5 | [msi-mystic-light-smbus](../../crates/drivers/msi-mystic-light-smbus) | New. MS-7B78 identity and signature checks, zone, direct and JRAINBOW plans. Offline only, no SMBus transfers. |
 | MarsbackM1Controller | 5 | [marsback-m1](../../crates/drivers/marsback-m1) | New. M1 keyboard with 87 direct colors, separate backlight and underglow commands and explicit save. Writes require persistent consent. |
-| MountainKeyboardController | 1 | [mountain-keyboard](../../crates/drivers/mountain-keyboard) | Review pending |
+| MountainKeyboardController | 1 | [mountain-keyboard](../../crates/drivers/mountain-keyboard) | December change checked offline. Everest 60 slash uses LED 94 and Up Arrow uses 99. The packet test checks all 147 addresses for duplicates. |
 | NVIDIAIlluminationController | 2 | [nvidia-illumination](../../crates/drivers/nvidia-illumination) | 39 PCI rows and RGBW flags checked. Runtime review pending. |
 | NZXTHue2Controller | 6 | [nzxt-hue2](../../crates/drivers/nzxt-hue2) | Review pending |
 | NZXTHuePlusController | 3 | [nzxt-hue-plus](../../crates/drivers/nzxt-hue-plus) | Review pending |
@@ -107,7 +107,7 @@ Each row stays open until matching, packet behavior, failure handling and tests 
 | RealtekARGBController | 2 | [realtek-argb](../../crates/drivers/realtek-argb) | Review pending |
 | RedragonController | 1 | [redragon-mice](../../crates/drivers/redragon-mice) | Review pending |
 | RetroidAYNController | 5 | [retroid-ayn](../../crates/drivers/retroid-ayn) | New. Linux multicolor stick LEDs. Per-LED channel order, brightness and direct colors via fixed sysfs paths. |
-| RoccatController | 9 | [roccat](../../crates/drivers/roccat) | Review pending |
+| RoccatController | 9 | [roccat](../../crates/drivers/roccat) | Vulcan II Mini rejects unidentified pairs of HID collections. Full family review pending. |
 | RoyuanKeyboardController | 8 | [royuan-keyboard](../../crates/drivers/royuan-keyboard) | Review pending |
 | SapphireGPUController | 1 | [sapphire-gpu](../../crates/drivers/sapphire-gpu) | Review pending |
 | SinowealthController | 16 | [sinowealth](../../crates/drivers/sinowealth) | Review pending |

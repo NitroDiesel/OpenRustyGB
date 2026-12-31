@@ -5,12 +5,14 @@ use openrustygb_domain::{
     ModeDescription, Rgb8, SpeedRange,
 };
 use openrustygb_driver_api::{
-    ExactWriteError, HidDeviceMatch, HidEndpointInfo, InputReader, OutputReport, OutputWriter,
+    ExactWriteError, HidDeviceMatch, HidEndpointInfo, OutputReport, OutputWriter, TimedInputReader,
     write_exact,
 };
 use std::fmt;
 
 pub const REPORT_LEN: usize = 64;
+// Bound the wait for unplugged or unresponsive keyboards. Never retry a write.
+const ACK_TIMEOUT_MS: i32 = 2_000;
 pub const LED_COUNT: usize = 126;
 pub const COLOR_BYTES: usize = LED_COUNT * 3;
 pub const MAX_DATA_BYTES: usize = 0x36;
@@ -451,29 +453,37 @@ pub fn color_reports(colors: &[Rgb8]) -> Result<Vec<OutputReport<REPORT_LEN>>, S
 pub enum IoError<E> {
     Write(ExactWriteError<E>),
     Read(E),
+    Timeout,
 }
 impl<E: fmt::Display> fmt::Display for IoError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Write(e) => write!(f, "write failed: {e}"),
             Self::Read(e) => write!(f, "input acknowledgement failed: {e}"),
+            Self::Timeout => write!(f, "no keyboard acknowledgement after {ACK_TIMEOUT_MS} ms"),
         }
     }
 }
 impl<E: std::error::Error + 'static> std::error::Error for IoError<E> {}
 fn exchange<T, E>(io: &mut T, report: &OutputReport<REPORT_LEN>) -> Result<(), IoError<E>>
 where
-    T: OutputWriter<REPORT_LEN, Error = E> + InputReader<REPORT_LEN, Error = E>,
+    T: OutputWriter<REPORT_LEN, Error = E> + TimedInputReader<REPORT_LEN, Error = E>,
     E: std::error::Error + Send + Sync + 'static,
 {
     write_exact(io, report).map_err(IoError::Write)?;
     let mut ack = [0; REPORT_LEN];
-    io.read_input(&mut ack).map_err(IoError::Read)?;
+    if io
+        .read_input_timeout(&mut ack, ACK_TIMEOUT_MS)
+        .map_err(IoError::Read)?
+        == 0
+    {
+        return Err(IoError::Timeout);
+    }
     Ok(())
 }
 pub fn apply_mode<T, E>(io: &mut T, settings: ModeSettings) -> Result<(), CherryApplyError<E>>
 where
-    T: OutputWriter<REPORT_LEN, Error = E> + InputReader<REPORT_LEN, Error = E>,
+    T: OutputWriter<REPORT_LEN, Error = E> + TimedInputReader<REPORT_LEN, Error = E>,
     E: std::error::Error + Send + Sync + 'static,
 {
     let report = mode_report(settings).map_err(CherryApplyError::Settings)?;
@@ -481,25 +491,49 @@ where
 }
 pub fn apply_colors<T, E>(io: &mut T, colors: &[Rgb8]) -> Result<(), CherryApplyError<E>>
 where
-    T: OutputWriter<REPORT_LEN, Error = E> + InputReader<REPORT_LEN, Error = E>,
+    T: OutputWriter<REPORT_LEN, Error = E> + TimedInputReader<REPORT_LEN, Error = E>,
     E: std::error::Error + Send + Sync + 'static,
 {
     let reports = color_reports(colors).map_err(CherryApplyError::Settings)?;
-    for r in &reports {
-        exchange(io, r).map_err(CherryApplyError::Io)?;
+    let begin = exchange(io, &begin_report());
+    if let Err(e @ IoError::Write(_)) = begin {
+        return Err(CherryApplyError::Io(e));
     }
-    Ok(())
+    // A complete Begin may have reached the keyboard even if its reply
+    // was lost. Stop on the first error and attempt End on the same handle.
+    let data = begin.and_then(|()| reports.iter().try_for_each(|r| exchange(io, r)));
+    match (data, exchange(io, &end_report())) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(data), Err(end)) => Err(CherryApplyError::CloseFailed { data, end }),
+        // The protocol does not give us a verified command identifier in
+        // replies. After a missed read, this may be the earlier packet's reply.
+        (Err(data @ (IoError::Timeout | IoError::Read(_))), Ok(())) => {
+            Err(CherryApplyError::CloseUnconfirmed { data })
+        }
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(CherryApplyError::Io(e)),
+    }
 }
 #[derive(Debug)]
 pub enum CherryApplyError<E> {
     Settings(SettingsError),
     Io(IoError<E>),
+    CloseUnconfirmed { data: IoError<E> },
+    CloseFailed { data: IoError<E>, end: IoError<E> },
 }
 impl<E: fmt::Display> fmt::Display for CherryApplyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Settings(e) => write!(f, "invalid Cherry settings: {e}"),
             Self::Io(e) => write!(f, "Cherry transport error: {e}"),
+            Self::CloseUnconfirmed { data } => {
+                write!(
+                    f,
+                    "Cherry update failed ({data}). End is unconfirmed because a reply may have arrived late."
+                )
+            }
+            Self::CloseFailed { data, end } => {
+                write!(f, "Cherry update failed ({data}) and End failed ({end})")
+            }
         }
     }
 }
@@ -675,26 +709,42 @@ mod tests {
 
     #[derive(Default)]
     struct FakeIo {
-        writes: usize,
+        writes: Vec<[u8; REPORT_LEN]>,
         reads: usize,
+        timeout_at: Option<usize>,
+        late_reply: Option<[u8; REPORT_LEN]>,
+        fail_end: bool,
     }
 
     impl OutputWriter<REPORT_LEN> for FakeIo {
         type Error = std::io::Error;
         fn write_output(
             &mut self,
-            _report: &OutputReport<REPORT_LEN>,
+            report: &OutputReport<REPORT_LEN>,
         ) -> Result<usize, Self::Error> {
-            self.writes += 1;
+            self.writes.push(*report.as_bytes());
+            if self.fail_end && report.as_bytes()[3] == 2 {
+                return Err(std::io::Error::other("disconnected during End"));
+            }
             Ok(REPORT_LEN)
         }
     }
 
-    impl InputReader<REPORT_LEN> for FakeIo {
+    impl TimedInputReader<REPORT_LEN> for FakeIo {
         type Error = std::io::Error;
-        fn read_input(&mut self, report: &mut [u8; REPORT_LEN]) -> Result<usize, Self::Error> {
+        fn read_input_timeout(
+            &mut self,
+            report: &mut [u8; REPORT_LEN],
+            timeout_ms: i32,
+        ) -> Result<usize, Self::Error> {
+            assert_eq!(timeout_ms, 2_000);
             self.reads += 1;
-            report.fill(0);
+            if self.timeout_at == Some(self.reads) {
+                self.late_reply = self.writes.last().copied();
+                return Ok(0);
+            }
+            // The next read gets the delayed packet. No separate End reply arrives.
+            *report = self.late_reply.take().unwrap_or([0; REPORT_LEN]);
             Ok(REPORT_LEN)
         }
     }
@@ -721,9 +771,13 @@ mod tests {
         }
     }
 
-    impl InputReader<REPORT_LEN> for ShortWriteIo {
+    impl TimedInputReader<REPORT_LEN> for ShortWriteIo {
         type Error = std::io::Error;
-        fn read_input(&mut self, _report: &mut [u8; REPORT_LEN]) -> Result<usize, Self::Error> {
+        fn read_input_timeout(
+            &mut self,
+            _report: &mut [u8; REPORT_LEN],
+            _: i32,
+        ) -> Result<usize, Self::Error> {
             panic!("short writes must stop before an input acknowledgement")
         }
     }
@@ -747,10 +801,84 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_frame_or_failed_begin_never_opens_a_color_session() {
+        let mut io = FakeIo::default();
+        assert!(matches!(
+            apply_colors(&mut io, &[]),
+            Err(CherryApplyError::Settings(_))
+        ));
+        assert_eq!((io.writes.len(), io.reads), (0, 0));
+        assert!(matches!(
+            apply_colors(&mut ShortWriteIo, &[Rgb8::new(1, 2, 3); LED_COUNT]),
+            Err(CherryApplyError::Io(IoError::Write(_)))
+        ));
+    }
+
+    #[test]
+    fn a_late_reply_after_a_timeout_cannot_confirm_end() {
+        for failed in [1, 3] {
+            let mut io = FakeIo {
+                timeout_at: Some(failed),
+                ..FakeIo::default()
+            };
+            let colors = [Rgb8::new(1, 2, 3); LED_COUNT];
+            let err = apply_colors(&mut io, &colors).unwrap_err();
+            assert!(matches!(
+                err,
+                CherryApplyError::CloseUnconfirmed {
+                    data: IoError::Timeout
+                }
+            ));
+            assert!(err.to_string().contains("no keyboard acknowledgement"));
+            assert!(err.to_string().contains("End is unconfirmed"), "{err}");
+            assert_eq!(io.writes.len(), failed + 1);
+            assert_eq!(io.writes.last().unwrap()[3], 2);
+            assert_eq!(io.reads, failed + 1);
+        }
+    }
+
+    #[test]
+    fn failed_end_preserves_both_the_timeout_and_the_write_failure() {
+        let mut io = FakeIo {
+            timeout_at: Some(1),
+            fail_end: true,
+            ..FakeIo::default()
+        };
+        let error = apply_colors(&mut io, &[Rgb8::new(1, 2, 3); LED_COUNT]).unwrap_err();
+        assert!(matches!(
+            error,
+            CherryApplyError::CloseFailed {
+                data: IoError::Timeout,
+                end: IoError::Write(_)
+            }
+        ));
+        assert_eq!((io.writes.len(), io.reads), (2, 1));
+    }
+
+    #[test]
+    fn timeouts_stop_custom_data_and_close_the_transaction_once() {
+        for failed in [1, 3, 9] {
+            let mut io = FakeIo {
+                timeout_at: Some(failed),
+                ..FakeIo::default()
+            };
+            let colors = [Rgb8::new(1, 2, 3); LED_COUNT];
+            assert!(apply_colors(&mut io, &colors).is_err());
+            let commands: Vec<_> = io.writes.iter().map(|r| r[3]).collect();
+            assert_eq!(commands.len(), (failed + 1).min(9));
+            assert_eq!(commands.last(), Some(&2));
+            assert_eq!(commands.iter().filter(|&&cmd| cmd == 2).count(), 1);
+        }
+    }
+
+    #[test]
     fn custom_transaction_acknowledges_every_native_chunk() {
         let colors = vec![Rgb8 { r: 1, g: 2, b: 3 }; LED_COUNT];
         let mut io = FakeIo::default();
         apply_colors(&mut io, &colors).unwrap();
-        assert_eq!((io.writes, io.reads), (7, 7));
+        assert_eq!((io.writes.len(), io.reads), (9, 9));
+        assert_eq!(&io.writes[0][..4], &[4, 1, 0, 1]);
+        assert!(io.writes[1..8].iter().all(|r| r[3] == 0x0b));
+        assert_eq!(&io.writes[8][..4], &[4, 2, 0, 2]);
     }
 }

@@ -305,6 +305,16 @@ fn mini_pairs_collections_and_releases_after_failure() {
         Some("one".into()),
     );
     assert!(mini_led(std::slice::from_ref(&led), &ctrl, rule).is_ok());
+    for serial in [None, Some(Arc::from("")), Some(Arc::from("  "))] {
+        let mut unidentified = ctrl.clone();
+        unidentified.serial_number.clone_from(&serial);
+        led.serial_number = serial;
+        assert!(mini_led(std::slice::from_ref(&led), &unidentified, rule).is_err());
+    }
+    led.serial_number.clone_from(&ctrl.serial_number);
+    led.release_number = 1;
+    assert!(mini_led(std::slice::from_ref(&led), &ctrl, rule).is_err());
+    led.release_number = ctrl.release_number;
     led.serial_number = Some("two".into());
     assert!(mini_led(&[led], &ctrl, rule).is_err());
     assert!(unique(&[ctrl.clone(), ctrl], rule).is_err());
@@ -328,8 +338,9 @@ fn omni_requires_complete_lamparray_and_uses_reported_count() {
     let mut io = Fake::default();
     let mut desc = vec![5, 0x59, 9, 1, 0xa1, 1];
     assert!(omni(&mut io, &desc, COLOR).is_err());
+    desc.extend([0x85, 7, 0x0b, 1, 0, 0, 0xff, 0xb1, 2]); // unrelated vendor Feature
     for (id, usage) in (1..=6).zip([2, 0x20, 0x22, 0x50, 0x60, 0x70]) {
-        desc.extend([0x85, id, 9, usage, 0xa1, 2, 0xc0]);
+        desc.extend([9, usage, 0xa1, 2, 0x85, id, 0xb1, 2, 0xc0]);
     }
     desc.push(0xc0);
     let mut attrs = vec![0; 23];

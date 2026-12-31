@@ -6,7 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 use openrustygb_domain::{
@@ -18,8 +17,6 @@ use openrustygb_driver_api::{
 
 /// Lighting And Illumination usage page. Native detector `0x59`.
 pub const USAGE_PAGE: u16 = 0x59;
-/// Native parser stores usage page in `unsigned char`.
-const USAGE_PAGE_BYTE: u8 = 0x59;
 /// `LampArray` application usage. Native detector `0x01`.
 pub const USAGE: u16 = 0x01;
 pub const DETECTOR_NAME: &str = "HID LampArray Device";
@@ -33,8 +30,8 @@ pub const DIRECT_INTENSITY: u8 = 255;
 pub const ATTRIBUTES_REPORT_LEN: usize = 23;
 /// `sizeof(LampAttributesRequest) + 1`.
 pub const ATTRIBUTES_REQUEST_LEN: usize = 3;
-/// Native GET buffer for `LampAttributesResponseReport` is 65 bytes.
-pub const ATTRIBUTES_RESPONSE_LEN: usize = 65;
+/// Report ID plus the packed December `LampAttributes` payload.
+pub const ATTRIBUTES_RESPONSE_LEN: usize = 1 + LAMP_ATTRIBUTES_PAYLOAD_LEN;
 /// `sizeof(LampArrayControl) + 1`.
 pub const CONTROL_REPORT_LEN: usize = 2;
 /// `sizeof(LampMultiUpdate) + 1`.
@@ -42,8 +39,7 @@ pub const MULTI_UPDATE_REPORT_LEN: usize = 51;
 pub const LAMP_ARRAY_ATTRIBUTES_PAYLOAD_LEN: usize = 22;
 pub const LAMP_ATTRIBUTES_PAYLOAD_LEN: usize = 28;
 
-/// Native `HID_KEYBOARD_USAGE_IDS_COUNT`. The name table is shorter; see
-/// [`led_name_for_lamp_key`].
+/// Native keyboard usage limit, including a final unnamed slot.
 pub const HID_KEYBOARD_USAGE_IDS_COUNT: u8 = 0xE9;
 
 pub const KIND_UNDEFINED: u32 = 0x00;
@@ -57,6 +53,9 @@ pub const KIND_CHASSIS: u32 = 0x07;
 pub const KIND_WEARABLE: u32 = 0x08;
 pub const KIND_FURNITURE: u32 = 0x09;
 pub const KIND_ART: u32 = 0x0A;
+pub const KIND_HEADSET: u32 = 0x0B;
+pub const KIND_MICROPHONE: u32 = 0x0C;
+pub const KIND_SPEAKER: u32 = 0x0D;
 
 pub const MODE_DIRECT: u32 = 0;
 pub const MODE_AUTONOMOUS: u32 = 1;
@@ -66,13 +65,50 @@ const HID_END_COLLECTION: u8 = 0xC0;
 const HID_USAGE_PAGE_CMD: u8 = 0x04;
 const HID_USAGE_CMD: u8 = 0x08;
 const HID_REPORT_ID_CMD: u8 = 0x84;
+const HID_FEATURE_CMD: u8 = 0xB0;
+const HID_PUSH: u8 = 0xA4;
+const HID_POP: u8 = 0xB4;
 
-const USAGE_LAMP_ARRAY_ATTRIBUTES: u32 = 0x02;
-const USAGE_LAMP_ATTRIBUTES_REQUEST: u32 = 0x20;
-const USAGE_LAMP_ATTRIBUTES_RESPONSE: u32 = 0x22;
-const USAGE_LAMP_MULTI_UPDATE: u32 = 0x50;
-const USAGE_LAMP_RANGE_UPDATE: u32 = 0x60;
-const USAGE_LAMP_ARRAY_CONTROL: u32 = 0x70;
+#[derive(Clone, Copy, Default)]
+struct HidGlobals {
+    page: u32,
+    report_id: u8,
+}
+
+#[derive(Clone, Copy)]
+enum LampReport {
+    ArrayAttributes,
+    AttributesRequest,
+    AttributesResponse,
+    MultiUpdate,
+    RangeUpdate,
+    Control,
+}
+
+// An explicit usage on another page starts its own scope. Only an unnamed
+// group or a lighting subgroup without its own report inherits the parent.
+#[derive(Clone, Copy)]
+enum LampUsage {
+    Report(LampReport),
+    OtherPage,
+}
+
+impl LampUsage {
+    fn from_usage(page: u32, usage: u32) -> Option<Self> {
+        if page != u32::from(USAGE_PAGE) {
+            return Some(Self::OtherPage);
+        }
+        Some(Self::Report(match usage {
+            0x02 => LampReport::ArrayAttributes,
+            0x20 => LampReport::AttributesRequest,
+            0x22 => LampReport::AttributesResponse,
+            0x50 => LampReport::MultiUpdate,
+            0x60 => LampReport::RangeUpdate,
+            0x70 => LampReport::Control,
+            _ => return None,
+        }))
+    }
+}
 
 /// Report IDs discovered from a `LampArray` HID descriptor.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -86,15 +122,29 @@ pub struct ReportIds {
 }
 
 impl ReportIds {
-    /// Native constructor treats any zero ID as a missing report.
+    /// Each feature must have its own nonzero report ID.
     #[must_use]
     pub const fn is_complete(self) -> bool {
-        self.lamp_array_attributes != 0
-            && self.lamp_attributes_request != 0
-            && self.lamp_attributes_response != 0
-            && self.lamp_multi_update != 0
-            && self.lamp_range_update != 0
-            && self.lamp_array_control != 0
+        let ids = [
+            self.lamp_array_attributes,
+            self.lamp_attributes_request,
+            self.lamp_attributes_response,
+            self.lamp_multi_update,
+            self.lamp_range_update,
+            self.lamp_array_control,
+        ];
+        let mut seen = [false; 256];
+        seen[0] = true;
+        let mut index = 0;
+        while index < ids.len() {
+            let id = ids[index] as usize;
+            if seen[id] {
+                return false;
+            }
+            seen[id] = true;
+            index += 1;
+        }
+        true
     }
 }
 
@@ -216,7 +266,7 @@ impl LampArrayColor {
 }
 
 /// Native matrix map: unique sorted X/Y micrometers, unused cells `0xFFFFFFFF`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MatrixMap {
     pub width: usize,
     pub height: usize,
@@ -276,7 +326,21 @@ impl<E: std::error::Error + 'static> std::error::Error for WriteError<E> {
 #[derive(Debug)]
 pub enum ApplyError<E> {
     IncompleteIds,
+    EmptyFrame,
+    InvalidAttributes {
+        length: usize,
+        id: u8,
+        expected_id: u8,
+    },
+    TooManyColors {
+        actual: usize,
+        lamps: u16,
+    },
     ZeroLamps,
+    RecoveryFailed {
+        update: E,
+        recovery: E,
+    },
     Transport(E),
 }
 
@@ -284,7 +348,26 @@ impl<E: fmt::Display> fmt::Display for ApplyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::IncompleteIds => f.write_str("HID LampArray report IDs are incomplete"),
+            Self::EmptyFrame => f.write_str("HID LampArray needs at least one color"),
+            Self::InvalidAttributes {
+                length,
+                id,
+                expected_id,
+            } => write!(
+                f,
+                "HID LampArray expected {ATTRIBUTES_REPORT_LEN} bytes with ID {expected_id}, received {length} with ID {id}"
+            ),
+            Self::TooManyColors { actual, lamps } => {
+                write!(
+                    f,
+                    "HID LampArray received {actual} colors for {lamps} lamps"
+                )
+            }
             Self::ZeroLamps => f.write_str("HID LampArray lamp count is 0"),
+            Self::RecoveryFailed { update, recovery } => write!(
+                f,
+                "HID LampArray update failed ({update}) and autonomous mode could not be restored ({recovery})"
+            ),
             Self::Transport(error) => write!(f, "HID LampArray feature report failed: {error}"),
         }
     }
@@ -293,8 +376,8 @@ impl<E: fmt::Display> fmt::Display for ApplyError<E> {
 impl<E: std::error::Error + 'static> std::error::Error for ApplyError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Transport(error) => Some(error),
-            Self::IncompleteIds | Self::ZeroLamps => None,
+            Self::Transport(error) | Self::RecoveryFailed { update: error, .. } => Some(error),
+            _ => None,
         }
     }
 }
@@ -319,69 +402,70 @@ pub fn matcher(endpoint: &HidEndpointInfo) -> HidDeviceMatch {
     }
 }
 
-/// Parses `LampArray` report IDs from a HID report descriptor the way the native
-/// constructor walks `hid_get_report_descriptor`.
+/// Resolve `LampArray` report IDs at Feature fields, where HID globals take
+/// effect. Discard partial mappings on malformed framing or conflicting IDs.
 #[must_use]
 pub fn parse_report_ids(descriptor: &[u8]) -> ReportIds {
+    read_report_ids(descriptor).unwrap_or_default()
+}
+
+fn read_report_ids(mut descriptor: &[u8]) -> Option<ReportIds> {
     let mut ids = ReportIds::default();
-    let mut curr_collection_usage: u32 = 0;
-    let mut pos: usize = 0;
-    let mut report_id: u8 = 0;
-    let mut usage: u32 = 0;
-    let mut usage_page: u8 = 0;
-
-    while pos < descriptor.len() {
-        let mut data_len = 0_u8;
-        let mut key_size = 0_u8;
-        get_hid_item_size(descriptor, pos, &mut data_len, &mut key_size);
-        let key = descriptor[pos];
-        let key_cmd = key & 0xFC;
-
-        match key {
-            HID_COLLECTION => {
-                curr_collection_usage = usage;
-                if usage_page == USAGE_PAGE_BYTE && report_id != 0 {
-                    assign_report_id(&mut ids, curr_collection_usage, report_id);
-                }
-            }
-            HID_END_COLLECTION => {
-                curr_collection_usage = 0;
-                report_id = 0;
-            }
-            _ => {}
+    let mut globals = HidGlobals::default();
+    let mut saved_globals = Vec::new();
+    let mut enclosing = None;
+    let mut collections = Vec::new();
+    let mut usage = None;
+    while let Some((&key, rest)) = descriptor.split_first() {
+        if key == 0xfe {
+            // Long items include a size byte and an extra tag byte.
+            let [len, _, data @ ..] = rest else {
+                return None;
+            };
+            descriptor = data.get(usize::from(*len)..)?;
+            continue;
         }
-
-        match key_cmd {
-            HID_USAGE_PAGE_CMD => {
-                usage_page = trunc_u8(get_hid_report_bytes(descriptor, data_len, pos));
-            }
+        let size = [0, 1, 2, 4][usize::from(key & 3)];
+        let (data, tail) = rest.split_at_checked(size)?;
+        descriptor = tail;
+        let mut bytes = [0; 4];
+        bytes[..size].copy_from_slice(data);
+        let value = u32::from_le_bytes(bytes);
+        match key & 0xfc {
+            HID_USAGE_PAGE_CMD => globals.page = value,
             HID_USAGE_CMD => {
-                usage = get_hid_report_bytes(descriptor, data_len, pos);
-                if data_len == 4 {
-                    let local_usage_page = usage >> 16;
-                    usage &= 0x0000_FFFF;
-                    if local_usage_page == u32::from(USAGE_PAGE) && report_id != 0 {
-                        assign_report_id(&mut ids, usage, report_id);
-                    }
-                }
+                let page = if size == 4 { value >> 16 } else { globals.page };
+                usage = LampUsage::from_usage(page, value & 0xffff);
             }
             HID_REPORT_ID_CMD => {
-                report_id = trunc_u8(get_hid_report_bytes(descriptor, data_len, pos));
-                if usage_page == USAGE_PAGE_BYTE && curr_collection_usage != 0 {
-                    assign_report_id(&mut ids, curr_collection_usage, report_id);
+                let [id] = data else {
+                    return None;
+                };
+                if *id == 0 {
+                    return None;
+                }
+                globals.report_id = *id;
+            }
+            HID_PUSH if size == 0 => saved_globals.push(globals),
+            HID_POP if size == 0 => globals = saved_globals.pop()?,
+            _ if key == HID_COLLECTION => {
+                collections.push(enclosing);
+                enclosing = usage.or(enclosing);
+            }
+            _ if key == HID_END_COLLECTION => enclosing = collections.pop()?,
+            HID_FEATURE_CMD => {
+                if let Some(LampUsage::Report(report)) = enclosing.or(usage) {
+                    assign_report_id(&mut ids, report, globals.report_id)?;
                 }
             }
             _ => {}
         }
-
-        let advance = usize::from(data_len) + usize::from(key_size);
-        if advance == 0 {
-            break;
+        // Every Main item consumes local usages. Only Push/Pop scopes globals.
+        if key & 0x0c == 0 {
+            usage = None;
         }
-        pos = pos.saturating_add(advance);
     }
-
-    ids
+    (collections.is_empty() && saved_globals.is_empty()).then_some(ids)
 }
 
 /// GET `LampArrayAttributesReport`: report ID plus 22 zeroed payload bytes.
@@ -549,9 +633,9 @@ pub fn send_direct<W: FeatureWriter<MULTI_UPDATE_REPORT_LEN>>(
 ///
 /// # Errors
 ///
-/// Returns [`ApplyError::IncompleteIds`] when the descriptor is missing a
-/// required report, [`ApplyError::ZeroLamps`] when native would not register
-/// the controller, or [`ApplyError::Transport`] on the first HID failure.
+/// Rejects incomplete descriptors, invalid attributes and empty or oversized
+/// updates before entering Direct mode. A shorter update addresses a prefix.
+/// Returns a transport error on HID failure.
 pub fn apply_direct<W, E>(
     io: &mut W,
     descriptor: &[u8],
@@ -563,16 +647,34 @@ where
         + FeatureReader<ATTRIBUTES_REPORT_LEN, Error = E>,
     E: std::error::Error + Send + Sync + 'static,
 {
+    if colors.is_empty() {
+        return Err(ApplyError::EmptyFrame);
+    }
     let ids = parse_report_ids(descriptor);
     if !ids.is_complete() {
         return Err(ApplyError::IncompleteIds);
     }
     let mut attributes_report = *attributes_query(ids.lamp_array_attributes).as_bytes();
-    FeatureReader::<ATTRIBUTES_REPORT_LEN>::get_feature_report(io, &mut attributes_report)
-        .map_err(ApplyError::Transport)?;
+    let length =
+        FeatureReader::<ATTRIBUTES_REPORT_LEN>::get_feature_report(io, &mut attributes_report)
+            .map_err(ApplyError::Transport)?;
+    if length != ATTRIBUTES_REPORT_LEN || attributes_report[0] != ids.lamp_array_attributes {
+        return Err(ApplyError::InvalidAttributes {
+            length,
+            id: attributes_report[0],
+            expected_id: ids.lamp_array_attributes,
+        });
+    }
     let attributes = parse_lamp_array_attributes(&attributes_report);
-    if !should_register(effective_lamp_count(ids, attributes)) {
+    let lamps = effective_lamp_count(ids, attributes);
+    if !should_register(lamps) {
         return Err(ApplyError::ZeroLamps);
+    }
+    if colors.len() > usize::from(lamps) {
+        return Err(ApplyError::TooManyColors {
+            actual: colors.len(),
+            lamps,
+        });
     }
     send_control(
         io,
@@ -580,7 +682,20 @@ where
         autonomous_mode_byte(MODE_DIRECT),
     )
     .map_err(ApplyError::Transport)?;
-    send_direct(io, ids.lamp_multi_update, colors).map_err(ApplyError::Transport)
+    if let Err(update) = send_direct(io, ids.lamp_multi_update, colors) {
+        // The device may have a partial frame. Never reopen or replay on failure.
+        return Err(
+            match send_control(
+                io,
+                ids.lamp_array_control,
+                autonomous_mode_byte(MODE_AUTONOMOUS),
+            ) {
+                Ok(()) => ApplyError::Transport(update),
+                Err(recovery) => ApplyError::RecoveryFailed { update, recovery },
+            },
+        );
+    }
+    Ok(())
 }
 
 #[must_use]
@@ -589,6 +704,9 @@ pub fn device_type_for_kind(kind: u32) -> DeviceType {
         KIND_KEYBOARD => DeviceType::Keyboard,
         KIND_MOUSE => DeviceType::Mouse,
         KIND_GAME_CONTROLLER => DeviceType::Gamepad,
+        KIND_HEADSET => DeviceType::Headset,
+        KIND_MICROPHONE => DeviceType::Microphone,
+        KIND_SPEAKER => DeviceType::Speaker,
         KIND_PERIPHERAL | KIND_SCENE | KIND_NOTIFICATION | KIND_CHASSIS | KIND_WEARABLE
         | KIND_FURNITURE | KIND_ART => DeviceType::Accessory,
         _ => DeviceType::Unknown,
@@ -625,8 +743,7 @@ pub fn zone_name_for_kind(kind: u32) -> &'static str {
 
 /// Native `HIDUsageIDsToKeyNames[LampKey]` when `LampKey < 0xE9`.
 ///
-/// The native table has 221 entries and compares against `0xE9`. Indices past
-/// the table would be out of bounds in C++; those keys map to unused here.
+/// Unnamed usages return an empty string. The description labels them by index.
 #[must_use]
 pub fn led_name_for_lamp_key(lamp_key: u8) -> &'static str {
     if lamp_key >= HID_KEYBOARD_USAGE_IDS_COUNT {
@@ -635,30 +752,32 @@ pub fn led_name_for_lamp_key(lamp_key: u8) -> &'static str {
     hid_key_name(lamp_key)
 }
 
+/// Return an empty layout if dense storage would exceed 64 MiB. A device
+/// reporting 65,535 diagonal lamps could otherwise request nearly 16 GiB.
+/// This does not affect linear, index-based lighting.
 #[must_use]
 pub fn matrix_map(lamps: &[LampAttributes]) -> MatrixMap {
-    let columns: BTreeSet<u32> = lamps
-        .iter()
-        .map(|lamp| lamp.position_x_in_micrometers)
-        .collect();
-    let rows: BTreeSet<u32> = lamps
-        .iter()
-        .map(|lamp| lamp.position_y_in_micrometers)
-        .collect();
+    let axis = |coordinate: fn(&LampAttributes) -> u32| {
+        let mut positions: Vec<_> = lamps.iter().map(coordinate).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+    };
+    let columns = axis(|lamp| lamp.position_x_in_micrometers);
+    let rows = axis(|lamp| lamp.position_y_in_micrometers);
     let width = columns.len();
     let height = rows.len();
-    let mut map = vec![u32::MAX; width.saturating_mul(height)];
+    let cells = width.saturating_mul(height);
+    if cells > 4096 * 4096 {
+        return MatrixMap::default();
+    }
+    let mut map = vec![u32::MAX; cells];
     for (lamp_idx, lamp) in lamps.iter().enumerate() {
-        let idx = columns
-            .iter()
-            .position(|value| *value == lamp.position_x_in_micrometers)
-            .unwrap_or(0);
-        let idy = rows
-            .iter()
-            .position(|value| *value == lamp.position_y_in_micrometers)
-            .unwrap_or(0);
-        if let Some(cell) = map.get_mut(idx + idy * width) {
-            *cell = u32::try_from(lamp_idx).unwrap_or(u32::MAX);
+        if let (Ok(x), Ok(y)) = (
+            columns.binary_search(&lamp.position_x_in_micrometers),
+            rows.binary_search(&lamp.position_y_in_micrometers),
+        ) {
+            map[x + y * width] = u32::try_from(lamp_idx).unwrap_or(u32::MAX);
         }
     }
     MatrixMap { width, height, map }
@@ -700,67 +819,30 @@ pub fn description(
         zone_names: vec![zone_name_for_kind(kind).into()],
         led_names: lamps
             .iter()
-            .map(|lamp| led_name_for_lamp_key(lamp.lamp_key).into())
+            .enumerate()
+            .map(|(index, lamp)| match led_name_for_lamp_key(lamp.lamp_key) {
+                "" => format!("Lamp {index}"),
+                name => name.into(),
+            })
             .collect(),
         capabilities: ControllerCapabilities::PER_LED_COLOR.union(ControllerCapabilities::EFFECTS),
     }
 }
 
-fn assign_report_id(ids: &mut ReportIds, usage: u32, report_id: u8) {
-    match usage {
-        USAGE_LAMP_ARRAY_ATTRIBUTES => ids.lamp_array_attributes = report_id,
-        USAGE_LAMP_ATTRIBUTES_REQUEST => ids.lamp_attributes_request = report_id,
-        USAGE_LAMP_ATTRIBUTES_RESPONSE => ids.lamp_attributes_response = report_id,
-        USAGE_LAMP_MULTI_UPDATE => ids.lamp_multi_update = report_id,
-        USAGE_LAMP_RANGE_UPDATE => ids.lamp_range_update = report_id,
-        USAGE_LAMP_ARRAY_CONTROL => ids.lamp_array_control = report_id,
-        _ => {}
-    }
-}
-
-fn get_hid_item_size(report_descriptor: &[u8], pos: usize, data_len: &mut u8, key_size: &mut u8) {
-    let Some(&key) = report_descriptor.get(pos) else {
-        *data_len = 0;
-        *key_size = 0;
-        return;
+fn assign_report_id(ids: &mut ReportIds, report: LampReport, report_id: u8) -> Option<()> {
+    let slot = match report {
+        LampReport::ArrayAttributes => &mut ids.lamp_array_attributes,
+        LampReport::AttributesRequest => &mut ids.lamp_attributes_request,
+        LampReport::AttributesResponse => &mut ids.lamp_attributes_response,
+        LampReport::MultiUpdate => &mut ids.lamp_multi_update,
+        LampReport::RangeUpdate => &mut ids.lamp_range_update,
+        LampReport::Control => &mut ids.lamp_array_control,
     };
-
-    if key & 0xF0 == 0xF0 {
-        if pos + 1 < report_descriptor.len() {
-            *data_len = report_descriptor[pos + 1];
-            *key_size = 3;
-            return;
-        }
-        *data_len = 0;
-        *key_size = 0;
+    if report_id == 0 || (*slot != 0 && *slot != report_id) {
+        return None;
     }
-
-    let size_code = key & 0x3;
-    if size_code == 3 {
-        *data_len = 4;
-        *key_size = 1;
-    } else {
-        *data_len = size_code;
-        *key_size = 1;
-    }
-}
-
-fn get_hid_report_bytes(rpt: &[u8], num_bytes: u8, cur: usize) -> u32 {
-    let num_bytes = usize::from(num_bytes);
-    if cur.saturating_add(num_bytes) >= rpt.len() {
-        return 0;
-    }
-    match num_bytes {
-        1 => u32::from(rpt[cur + 1]),
-        2 => u32::from(rpt[cur + 2]) * 256 + u32::from(rpt[cur + 1]),
-        4 => {
-            u32::from(rpt[cur + 4]) * 0x0100_0000
-                + u32::from(rpt[cur + 3]) * 0x0001_0000
-                + u32::from(rpt[cur + 2]) * 0x0000_0100
-                + u32::from(rpt[cur + 1])
-        }
-        _ => 0,
-    }
+    *slot = report_id;
+    Some(())
 }
 
 fn encode_multi_update(
@@ -785,11 +867,6 @@ fn encode_multi_update(
         bytes[color_offset + 3] = color.intensity;
     }
     OutputReport::from_array(bytes)
-}
-
-#[allow(clippy::cast_possible_truncation)] // Native HID parser stores these in unsigned char.
-const fn trunc_u8(value: u32) -> u8 {
-    value as u8
 }
 
 #[allow(clippy::too_many_lines)]
@@ -905,7 +982,7 @@ const fn hid_key_name(id: u8) -> &'static str {
         0x71 => "Key: F22",
         0x72 => "Key: F23",
         0x73 => "Key: F24",
-        0x76 => "Key: Menu",
+        0x65 | 0x76 => "Key: Menu",
         0x7F => "Key: Media Mute",
         0x80 => "Key: Media Volume +",
         0x81 => "Key: Media Volume -",
@@ -919,14 +996,14 @@ const fn hid_key_name(id: u8) -> &'static str {
         0x91 => "Key: 한자",
         0x92 => "Key: カタカナ",
         0x93 => "Key: ひらがな",
-        0xD5 => "Key: Left Control",
-        0xD6 => "Key: Left Shift",
-        0xD7 => "Key: Left Alt",
-        0xD8 => "Key: Left Windows",
-        0xD9 => "Key: Right Control",
-        0xDA => "Key: Right Shift",
-        0xDB => "Key: Right Alt",
-        0xDC => "Key: Right Windows",
+        0xE0 => "Key: Left Control",
+        0xE1 => "Key: Left Shift",
+        0xE2 => "Key: Left Alt",
+        0xE3 => "Key: Left Windows",
+        0xE4 => "Key: Right Control",
+        0xE5 => "Key: Right Shift",
+        0xE6 => "Key: Right Alt",
+        0xE7 => "Key: Right Windows",
         _ => "",
     }
 }
@@ -972,32 +1049,39 @@ mod tests {
         )
     }
 
+    // Report ID, report usage and payload length without the ID byte.
+    const LAMP_REPORTS: [(u8, u8, u8); 6] = [
+        (1, 0x02, 22),
+        (2, 0x20, 2),
+        (3, 0x22, 28),
+        (4, 0x50, 50),
+        (5, 0x60, 9),
+        (6, 0x70, 1),
+    ];
+
     fn sample_descriptor() -> Vec<u8> {
-        vec![
-            0x05, 0x59, // Usage Page (0x59)
-            0x09, 0x01, // Usage (LampArray)
-            0xA1, 0x01, // Collection (Application)
-            0x85, 0x01, // Report ID 1
-            0x09, 0x02, // Usage (LampArrayAttributesReport)
-            0xA1, 0x02, // Collection (Logical)
-            0xC0, // End Collection
-            0x85, 0x02, // Report ID 2
-            0x09, 0x20, // Usage (LampAttributesRequest)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x03, // Report ID 3
-            0x09, 0x22, // Usage (LampAttributesResponse)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x04, // Report ID 4
-            0x09, 0x50, // Usage (LampMultiUpdate)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x05, // Report ID 5
-            0x09, 0x60, // Usage (LampRangeUpdate)
-            0xA1, 0x02, 0xC0, //
-            0x85, 0x06, // Report ID 6
-            0x09, 0x70, // Usage (LampArrayControl)
-            0xA1, 0x02, 0xC0, //
-            0xC0, // End Collection
-        ]
+        descriptor_with_control_fields(&[0x09, 0x71, 0xB1, 2]) // AutonomousMode
+    }
+
+    fn descriptor_with_control_fields(fields: &[u8]) -> Vec<u8> {
+        let mut descriptor = vec![
+            0x05, 0x59, 0x09, 0x01, 0xA1, 0x01, // LampArray application
+            0x75, 8, // Report size in bits
+        ];
+        for (id, usage, count) in LAMP_REPORTS {
+            descriptor.extend([
+                0x85, id, 0x09, usage, 0xA1, 2, // ID before the logical collection
+                0x95, count, // Report count
+            ]);
+            if usage == 0x70 {
+                descriptor.extend_from_slice(fields);
+            } else {
+                descriptor.extend([0xB1, 2]);
+            }
+            descriptor.push(0xC0);
+        }
+        descriptor.push(0xC0);
+        descriptor
     }
 
     fn lamp(id: u16, x: u32, y: u32, key: u8) -> LampAttributes {
@@ -1047,6 +1131,150 @@ mod tests {
     }
 
     #[test]
+    fn first_feature_uses_the_override_inside_the_report_collection() {
+        let mut descriptor = vec![
+            0x05, 0x59, 0x09, 1, 0xA1, 1, // LampArray application
+            0x75, 8, 0x95, 1, 0x85, 7, // previous report ID
+            0x0B, 1, 0, 0, 0xFF, 0xB1, 2, // vendor Feature
+        ];
+        for (id, usage, count) in LAMP_REPORTS {
+            descriptor.extend([9, usage, 0xA1, 2, 0x85, id, 0x95, count, 0xB1, 2, 0xC0]);
+        }
+        descriptor.push(0xC0);
+        let mut io = Session {
+            attributes: attributes_report(1),
+            ..Session::default()
+        };
+        apply_direct(&mut io, &descriptor, &[Rgb8::new(11, 22, 33)]).unwrap();
+        assert_eq!(io.control, [[6, 0]]);
+        assert_eq!(&io.updates[0][..3], &[4, 1, 1]);
+    }
+
+    #[test]
+    fn nested_vendor_feature_does_not_conflict_with_direct_control() {
+        let descriptor = descriptor_with_control_fields(&[
+            0x09, 0x71, 0xB1, 2, // AutonomousMode on ID 6
+            0x06, 0, 0xFF, 0x09, 0x70, 0xA1, 2, // vendor collection, same usage number
+            0x85, 7, 0x09, 1, 0xB1, 2, // vendor Feature on ID 7
+            0xC0,
+        ]);
+        let mut io = Session {
+            attributes: attributes_report(1),
+            ..Session::default()
+        };
+        apply_direct(&mut io, &descriptor, &[Rgb8::new(1, 2, 3)]).unwrap();
+        assert_eq!(io.control, [[6, 0]]);
+        assert_eq!(io.updates[0][0], 4);
+    }
+
+    #[test]
+    fn nested_vendor_feature_cannot_supply_a_missing_control_id() {
+        let descriptor = descriptor_with_control_fields(&[
+            0x0B, 0x70, 0, 0, 0xFF, 0xA1, 2, // vendor usage with a local page
+            0x85, 7, 0x09, 0x70, 0xB1, 2, // the field usage cannot override that scope
+            0xC0,
+        ]);
+        let ids = parse_report_ids(&descriptor);
+        assert_eq!(ids.lamp_multi_update, 4);
+        assert_eq!(ids.lamp_array_control, 0);
+        let mut io = Session::default();
+        assert!(apply_direct(&mut io, &descriptor, &[Rgb8::new(1, 2, 3)]).is_err());
+        assert_eq!(io.reads, 0);
+        assert!(io.control.is_empty() && io.updates.is_empty());
+    }
+
+    #[test]
+    fn nested_collections_and_saved_globals_have_independent_scopes() {
+        let descriptor = [
+            0x05, 0x59, 0x85, 6, // Lighting page, control ID
+            0x09, 0x70, 0xA1, 2,    // Control collection
+            0xA4, // Push
+            0x06, 0, 0xFF, 0x85, 7, // vendor page and temporary ID
+            0x09, 2, 0xA1, 2, 0xB1, 2, 0xC0, // nested vendor Feature
+            0xB4, // Pop
+            0xA1, 2, // unnamed group within Control
+            0x09, 0x71, 0xB1, 2, // AutonomousMode Feature belongs to Control
+            0xC0, 0xC0, 0x09, 0x02, 0xA1, 2, 0x85, 1, 0xB1, 2, 0xC0,
+        ];
+        let ids = parse_report_ids(&descriptor);
+        assert_eq!(ids.lamp_array_control, 6);
+        assert_eq!(ids.lamp_array_attributes, 1);
+    }
+
+    #[test]
+    fn report_id_survives_collection_boundaries_until_replaced() {
+        let descriptor = [
+            0x05, 0x59, 0x85, 4, // Lighting page and global report ID
+            0x09, 0x01, 0xA1, 2, 0x81, 2, 0xC0, // unrelated Input
+            0x09, 0x50, 0xA1, 2, // MultiUpdate inherits ID 4
+            0x09, 0x03, 0xB1, 2, 0x09, 0x55, 0xB1, 2, 0xC0, // two Feature fields
+        ];
+        assert_eq!(parse_report_ids(&descriptor).lamp_multi_update, 4);
+    }
+
+    #[test]
+    fn only_features_establish_report_ids() {
+        let descriptor = [
+            0x05, 0x59, 0x85, 7, 0x09, 0x70, 0xA1, 2, 0xC0, // empty collection
+            0x0B, 0x50, 0, 0x59, 0, 0x81, 2, // Input consumes its extended usage
+            0x09, 0x20, 0x91, 2, // Output consumes its usage
+            0xB1, 2, // unrelated Feature
+        ];
+        assert_eq!(parse_report_ids(&descriptor), ReportIds::default());
+    }
+
+    #[test]
+    fn changing_the_id_after_a_feature_in_the_same_collection_is_ambiguous() {
+        let descriptor = descriptor_with_control_fields(&[0xB1, 2, 0x85, 7, 0xB1, 2]);
+        assert_eq!(parse_report_ids(&descriptor), ReportIds::default());
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_descriptors_never_start_an_exchange() {
+        let descriptor = sample_descriptor();
+        let mut truncated = descriptor.clone();
+        truncated.extend([0x85]);
+        let mut truncated_long = descriptor.clone();
+        truncated_long.extend([0xfe, 2, 1, 0]);
+        let mut unclosed = descriptor.clone();
+        unclosed.pop();
+        let mut unbalanced_push = descriptor.clone();
+        unbalanced_push.push(0xA4);
+        let mut unmatched_pop = descriptor.clone();
+        unmatched_pop.push(0xB4);
+        let mut repeated_id = descriptor.clone();
+        let control = repeated_id
+            .windows(2)
+            .position(|item| item == [0x85, 6])
+            .unwrap();
+        repeated_id[control + 1] = 4;
+        // A second collection maps the same control usage to a different ID.
+        // Accepting the last one could redirect the mode change.
+        let mut conflicting_control = descriptor.clone();
+        conflicting_control.extend([0x85, 7, 0x09, 0x70, 0xA1, 2, 0xB1, 2, 0xC0]);
+        let mut other_page = vec![0x06, 0x59, 0xff];
+        other_page.extend(&descriptor[2..]);
+        for invalid in [
+            truncated,
+            truncated_long,
+            unclosed,
+            unbalanced_push,
+            unmatched_pop,
+            repeated_id,
+            conflicting_control,
+            other_page,
+        ] {
+            let mut io = Session {
+                attributes: attributes_report(1),
+                ..Session::default()
+            };
+            assert!(apply_direct(&mut io, &invalid, &[Rgb8::new(1, 2, 3)]).is_err());
+            assert_eq!(io.reads, 0);
+            assert!(io.control.is_empty() && io.updates.is_empty());
+        }
+    }
+
+    #[test]
     fn missing_report_ids_are_incomplete() {
         let ids = parse_report_ids(&[0x05, 0x59, 0x09, 0x01, 0xA1, 0x01, 0xC0]);
         assert_eq!(ids, ReportIds::default());
@@ -1087,19 +1315,29 @@ mod tests {
             &[0x02, 0x00, 0x00]
         );
         let response = attributes_response_query(ids.lamp_attributes_response);
-        assert_eq!(response.as_bytes().len(), 65);
+        assert_eq!(response.as_bytes().len(), 29);
         assert_eq!(response.as_bytes()[0], 0x03);
         assert!(response.as_bytes()[1..].iter().all(|byte| *byte == 0));
     }
 
     #[test]
     fn report_id_after_collection_still_maps_usage() {
-        let descriptor = [
-            0x05, 0x59, 0x09, 0x02, 0xA1, 0x02, 0x85, 0x11, 0xC0, 0x09, 0x20, 0xA1, 0x02, 0x85,
-            0x12, 0xC0, 0x09, 0x22, 0xA1, 0x02, 0x85, 0x13, 0xC0, 0x09, 0x50, 0xA1, 0x02, 0x85,
-            0x14, 0xC0, 0x09, 0x60, 0xA1, 0x02, 0x85, 0x15, 0xC0, 0x09, 0x70, 0xA1, 0x02, 0x85,
-            0x16, 0xC0,
-        ];
+        let mut descriptor = vec![0x05, 0x59, 0x75, 8];
+        for (id, usage, count) in LAMP_REPORTS {
+            descriptor.extend([
+                0x09,
+                usage,
+                0xA1,
+                2,
+                0x85,
+                id + 0x10,
+                0x95,
+                count,
+                0xB1,
+                2,
+                0xC0,
+            ]);
+        }
         let ids = parse_report_ids(&descriptor);
         assert_eq!(ids.lamp_array_attributes, 0x11);
         assert_eq!(ids.lamp_attributes_request, 0x12);
@@ -1114,6 +1352,7 @@ mod tests {
         let descriptor = [
             0x85, 0x07, // Report ID 7 already in scope
             0x0B, 0x50, 0x00, 0x59, 0x00, // Usage 0x0059:0050 (4-byte)
+            0xB1, 2, // Feature
         ];
         let ids = parse_report_ids(&descriptor);
         assert_eq!(ids.lamp_multi_update, 7);
@@ -1185,7 +1424,7 @@ mod tests {
         assert_eq!(parsed.red_level_count, 255);
         assert_eq!(parsed.is_programmable, 1);
         assert_eq!(parsed.lamp_key, 0x04);
-        assert_eq!(report.len(), 65);
+        assert_eq!(report.len(), 29);
     }
 
     #[test]
@@ -1317,7 +1556,7 @@ mod tests {
         assert_eq!(desc.description, DEVICE_DESCRIPTION);
         assert_eq!(desc.device_type, DeviceType::Keyboard);
         assert_eq!(desc.zone_names, ["Keyboard"]);
-        assert_eq!(desc.led_names, ["Key: A", "Key: Left Control", ""]);
+        assert_eq!(desc.led_names, ["Key: A", "Lamp 1", "Key: Left Control"]);
         assert_eq!(desc.modes.len(), 2);
         assert_eq!(desc.modes[0].name, "Direct");
         assert_eq!(desc.modes[0].value, 0);
@@ -1347,9 +1586,23 @@ mod tests {
             ["Unknown"]
         );
         assert_eq!(led_name_for_lamp_key(0x04), "Key: A");
-        assert_eq!(led_name_for_lamp_key(0xD5), "Key: Left Control");
-        assert_eq!(led_name_for_lamp_key(0xE0), "");
+        assert_eq!(led_name_for_lamp_key(0x65), "Key: Menu");
+        assert_eq!(led_name_for_lamp_key(0xD5), "");
+        assert_eq!(led_name_for_lamp_key(0xE0), "Key: Left Control");
+        assert_eq!(led_name_for_lamp_key(0xE7), "Key: Right Windows");
         assert_eq!(led_name_for_lamp_key(0xE9), "");
+        for (kind, expected) in [(0x0B, "Headset"), (0x0C, "Microphone"), (0x0D, "Speaker")] {
+            assert_eq!(description("", "", kind, &[]).zone_names, [expected]);
+        }
+    }
+
+    #[test]
+    fn sparse_positions_cannot_expand_into_an_unbounded_dense_map() {
+        let diagonal: Vec<_> = (0..4097_u16)
+            .map(|n| lamp(n, n.into(), n.into(), 0))
+            .collect();
+        let map = matrix_map(&diagonal);
+        assert_eq!(map, MatrixMap::default());
     }
 
     #[test]
@@ -1364,46 +1617,54 @@ mod tests {
     #[derive(Default)]
     struct Session {
         attributes: [u8; ATTRIBUTES_REPORT_LEN],
+        reply_len: Option<usize>,
+        fail_update: Option<usize>,
+        fail_control: Option<usize>,
         control: Vec<[u8; CONTROL_REPORT_LEN]>,
         updates: Vec<[u8; MULTI_UPDATE_REPORT_LEN]>,
         reads: usize,
     }
 
     impl FeatureReader<ATTRIBUTES_REPORT_LEN> for Session {
-        type Error = Infallible;
+        type Error = std::io::Error;
 
         fn get_feature_report(
             &mut self,
             report: &mut [u8; ATTRIBUTES_REPORT_LEN],
         ) -> Result<usize, Self::Error> {
             self.reads += 1;
-            let id = report[0];
-            *report = self.attributes;
-            report[0] = id;
-            Ok(ATTRIBUTES_REPORT_LEN)
+            let len = self.reply_len.unwrap_or(ATTRIBUTES_REPORT_LEN);
+            report[..len].copy_from_slice(&self.attributes[..len]);
+            Ok(len)
         }
     }
 
     impl FeatureWriter<CONTROL_REPORT_LEN> for Session {
-        type Error = Infallible;
+        type Error = std::io::Error;
 
         fn send_feature_report(
             &mut self,
             report: &OutputReport<CONTROL_REPORT_LEN>,
         ) -> Result<(), Self::Error> {
             self.control.push(*report.as_bytes());
+            if self.fail_control == Some(self.control.len()) {
+                return Err(std::io::Error::other("control failed"));
+            }
             Ok(())
         }
     }
 
     impl FeatureWriter<MULTI_UPDATE_REPORT_LEN> for Session {
-        type Error = Infallible;
+        type Error = std::io::Error;
 
         fn send_feature_report(
             &mut self,
             report: &OutputReport<MULTI_UPDATE_REPORT_LEN>,
         ) -> Result<(), Self::Error> {
             self.updates.push(*report.as_bytes());
+            if self.fail_update == Some(self.updates.len()) {
+                return Err(std::io::Error::other("update failed"));
+            }
             Ok(())
         }
     }
@@ -1458,6 +1719,89 @@ mod tests {
         assert_eq!(io.reads, 0);
         assert_eq!(io.control.len(), 0);
         assert_eq!(io.updates.len(), 0);
+    }
+
+    #[test]
+    fn failing_to_enter_direct_mode_never_sends_color_or_recovery() {
+        let mut io = Session {
+            attributes: attributes_report(2),
+            fail_control: Some(1),
+            ..Session::default()
+        };
+        assert!(apply_direct(&mut io, &sample_descriptor(), &[Rgb8::new(1, 2, 3)]).is_err());
+        assert_eq!(io.control, [[6, 0]]);
+        assert_eq!(io.updates.len(), 0);
+    }
+
+    #[test]
+    fn prefix_update_uses_the_ids_from_the_device() {
+        let mut descriptor = sample_descriptor();
+        for index in 0..descriptor.len() - 1 {
+            if descriptor[index] == 0x85 {
+                descriptor[index + 1] += 0x10;
+            }
+        }
+        let mut io = Session {
+            attributes: attributes_report(4),
+            ..Session::default()
+        };
+        io.attributes[0] = 0x11;
+        apply_direct(&mut io, &descriptor, &[Rgb8::new(11, 22, 33)]).unwrap();
+        assert_eq!(io.control, [[0x16, 0]]);
+        assert_eq!(io.updates.len(), 1);
+        assert_eq!(&io.updates[0][..5], &[0x14, 1, 1, 0, 0]);
+        assert_eq!(&io.updates[0][19..23], &[11, 22, 33, 255]);
+    }
+
+    #[test]
+    fn failed_update_stops_the_frame_and_requests_autonomous_mode_once() {
+        for failed in [1, 2] {
+            for fail_control in [None, Some(2)] {
+                let mut io = Session {
+                    attributes: attributes_report(17),
+                    fail_update: Some(failed),
+                    fail_control,
+                    ..Session::default()
+                };
+                let error = apply_direct(&mut io, &sample_descriptor(), &[Rgb8::new(1, 2, 3); 17])
+                    .unwrap_err();
+                assert_eq!(io.control, [[6, 0], [6, 1]]);
+                assert_eq!(io.updates.len(), failed);
+                assert!(error.to_string().contains("update failed"));
+                assert_eq!(
+                    error.to_string().contains("control failed"),
+                    fail_control.is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_rejects_truncated_or_unrelated_attributes_before_writing() {
+        for (reply_len, id) in [(3, 1), (ATTRIBUTES_REPORT_LEN, 2)] {
+            let mut io = Session {
+                attributes: attributes_report(1),
+                reply_len: Some(reply_len),
+                ..Session::default()
+            };
+            io.attributes[0] = id;
+            let result = apply_direct(&mut io, &sample_descriptor(), &[Rgb8::new(1, 2, 3)]);
+            assert!(result.is_err(), "accepted {reply_len} bytes with ID {id}");
+            assert!(io.control.is_empty() && io.updates.is_empty());
+        }
+    }
+
+    #[test]
+    fn direct_requires_a_nonempty_frame_within_the_device_capacity() {
+        for n in [0, 2] {
+            let mut io = Session {
+                attributes: attributes_report(1),
+                ..Session::default()
+            };
+            let result = apply_direct(&mut io, &sample_descriptor(), &vec![Rgb8::new(1, 2, 3); n]);
+            assert!(result.is_err(), "accepted {n} colors for one lamp");
+            assert!(io.control.is_empty() && io.updates.is_empty());
+        }
     }
 
     #[test]
